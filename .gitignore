@@ -1,0 +1,22 @@
+# Builds
+build/
+build-*/
+.flatpak-builder/
+*.flatpak
+.cache/
+compile_commands.json
+
+# Reference material (not redistributed: docs, sources, videos, personal demos)
+research/
+
+# Local runtime files
+sd.img
+*.img
+osca.ini
+osca.state
+*.state
+imgui.ini
+imgui.ini.*
+trace.txt
+osca_*.png
+*.swp

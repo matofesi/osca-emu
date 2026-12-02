@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""Sends a file to a V6Z80P / OSCA machine running FLOS "RX" (e.g. "RX !" to load and run it).
+
+Python 3 port of the original V6Z80P v6-send script (same protocol and behaviour). Works with a USB serial
+adapter (/dev/ttyUSB0) or the emulator's pseudo-terminal ($XDG_RUNTIME_DIR/osca-serial, used by default
+when the emulator is running).
+Uses pyserial when it is installed (which also allows URLs such as socket://host:port);
+otherwise opens the device directly (Linux / Unix).
+
+Protocol (FLOS serial link): a 256-byte header block (filename padded to 16 bytes, 32-bit
+length, "Z80P.FHEADER", zeros), then the file in 256-byte blocks (the last one zero padded);
+every block is followed by its CRC-16 (CCITT, start $FFFF, low byte first) and answered with
+"OK" ("WW" = wait, anything else = error).
+"""
+import os
+import select
+import sys
+import time
+
+
+def checksum(data):
+    hl = 0xFFFF
+    for byte in data:
+        hl ^= byte << 8
+        for _ in range(8):
+            hl <<= 1
+            if hl > 0xFFFF:
+                hl = (hl & 0xFFFF) ^ 0x1021
+    return hl
+
+
+def with_crc(block):
+    crc = checksum(block)
+    return block + bytes([crc & 0xFF, crc >> 8])
+
+
+def make_header(name, length):
+    name = name[:16].ljust(16, " ").encode("latin-1")
+    block = name + length.to_bytes(4, "little") + b"Z80P.FHEADER"
+    return with_crc(block.ljust(256, b"\0"))
+
+
+class RawSerial:
+    """Minimal serial port without pyserial: raw mode, 115200 8N1, read with a timeout."""
+
+    def __init__(self, path):
+        import termios
+        import tty
+        self.fd = os.open(path, os.O_RDWR | os.O_NOCTTY)
+        tty.setraw(self.fd)
+        attrs = termios.tcgetattr(self.fd)
+        attrs[4] = attrs[5] = termios.B115200
+        termios.tcsetattr(self.fd, termios.TCSANOW, attrs)
+        self.timeout = 3
+
+    def write(self, data):
+        view = memoryview(data)
+        while view:
+            n = os.write(self.fd, view)
+            view = view[n:]
+
+    def read(self, n):
+        out = b""
+        end = time.monotonic() + self.timeout
+        while len(out) < n:
+            left = end - time.monotonic()
+            if left <= 0 or not select.select([self.fd], [], [], left)[0]:
+                break
+            out += os.read(self.fd, n - len(out))
+        return out
+
+    def close(self):
+        os.close(self.fd)
+
+
+def open_port(tty):
+    try:
+        import serial
+    except ImportError:
+        return RawSerial(tty)
+    return serial.serial_for_url(tty, baudrate=115200, timeout=3, bytesize=serial.EIGHTBITS,
+                                 parity=serial.PARITY_NONE, rtscts=False)
+
+
+def wait_for_response(ser):
+    was_wait = False
+    while True:
+        resp = ser.read(2)
+        if was_wait and resp == b"":
+            continue
+        if resp == b"WW":
+            print("Wait request received")
+            ser.timeout = 15
+            was_wait = True
+            continue
+        break
+    ser.timeout = 3
+    if resp != b"OK":
+        if was_wait:
+            print("\nFile rejected")
+        else:
+            print("\nError sending file (%r)" % resp)
+        sys.exit(1)
+
+
+def main():
+    if len(sys.argv) not in (2, 3):
+        print("Usage is:")
+        print("    " + sys.argv[0] + " file [serial_device]")
+        sys.exit(2)
+    sendfile = sys.argv[1]
+    if len(sys.argv) == 3:
+        tty = sys.argv[2]
+    else:  # the emulator's link if it is running, else a USB serial adapter
+        emu = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "osca-serial")
+        tty = emu if os.path.exists(emu) else "/dev/ttyUSB0"
+    if not os.path.isfile(sendfile):
+        print("File not found (" + sendfile + ")")
+        sys.exit(1)
+    try:
+        ser = open_port(tty)
+    except OSError as e:
+        print("Unable to open serial (" + tty + "): " + str(e))
+        sys.exit(1)
+
+    sname = os.path.basename(sendfile)
+    if len(sname) > 16:
+        sname = sname[:15]
+    with open(sendfile, "rb") as f:
+        data = f.read()
+    size = len(data)
+
+    ser.write(make_header(sname, size))
+    wait_for_response(ser)
+
+    sent = 0
+    while size - sent > 256:
+        ser.write(with_crc(data[sent:sent + 256]))
+        sent += 256
+        print("Sent %.1f%% (%d of %d)\r" % (sent / (size / 100.0), sent, size), end="", flush=True)
+        wait_for_response(ser)
+    if size - sent > 0:
+        ser.write(with_crc(data[sent:].ljust(256, b"\0")))
+        wait_for_response(ser)
+        print("Sent 100.0% (" + str(size) + " of " + str(size) + ")")
+    ser.close()
+    print("File sent")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,1134 @@
+// OSCA emulator - SDL2 + Dear ImGui front end.
+//
+// Usage: osca [--rom FILE] [--os FILE] [--vga] [--pcb N] [--paused] [--sd IMAGE [--sd-ro] [--sdhc]]
+#include <SDL.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cctype>
+#include <ctime>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <iterator>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "app/keymap.h"
+#include "app/ui_debugger.h"
+#include "core/machine.h"
+#include "app/paths.h"
+#include "app/serial_pty.h"
+#include "app/serial_sender.h"
+#include "debug/png.h"
+#include "core/ps2_text.h"
+#include "core/sd_host.h"
+#include "debug/disasm.h"
+#include "imgui.h"
+#include "imgui_impl_sdl2.h"
+#include "imgui_impl_sdlrenderer2.h"
+
+namespace {
+
+struct Options {
+    std::string rom_path;  // empty: rom_617.bin from the data folders (paths.h)
+    std::string os_path;   // empty: FLOSv614.OSF from the data folders
+    bool vga = false;
+    int pcb = 3;
+    bool paused = false;
+    std::string screenshot;   // save the rendered window to this file (PPM) and quit
+    double screenshot_after = 3.0;  // seconds
+    std::string sd_path;
+    bool sd_ro = false;
+    bool sdhc = false;
+    bool sd_auto = true;
+    std::string type_text;    // typed into the keyboard after boot
+    int view = 0;             // screen area: 0 = TV, 1 = whole display, 2 = raw raster
+    bool sound = true;
+    std::vector<std::string> symbol_files;  // --symbols (repeatable)
+    std::vector<std::string> breaks;        // --break ADDR|LABEL (repeatable)
+    std::string send_run;                   // --send-run FILE: after boot, RX ! and send FILE
+};
+
+// "tv" / "display" / "raw" -> 0 / 1 / 2, or -1.
+int parse_view(const std::string& v) {
+    return v == "tv" ? 0 : v == "display" ? 1 : v == "raw" ? 2 : -1;
+}
+
+struct AppState {
+    osca::Machine machine;
+    Options opt;
+    DebuggerUi dbg;
+    bool running = true;
+    bool quit = false;
+    bool show_imgui_demo = false;
+    int view = 0;  // 0 = TV (what a standard TV shows), 1 = whole display, 2 = raw raster
+    bool reset_layout = false;
+    bool focus_screen = true;  // give the Screen window keyboard focus on the first frame
+
+    // Sound.
+    SDL_AudioDeviceID audio_dev = 0;
+    bool sound_on = true;
+    int volume = 80;  // percent
+    char state_path[512] = "";  // default set at startup: <user data dir>/osca.state
+
+    // Serial port: a pseudo-terminal for PC tools (tools/v6-send ... ./osca-serial), and the
+    // built-in sender for "send and run".
+    SerialPty pty;
+    SerialSender sender;
+    bool serial_pty_on = true;
+    char serial_file[512] = "";
+    int send_stage = 0;          // 1: restarted, waiting for FLOS; 2: typing "rx !"
+    uint64_t send_type_frame = 0;
+    std::vector<std::string> auto_symbols;
+    std::string cfg_rom, cfg_os;  // rom / os from osca.ini (kept when saving it)  // loaded because they sit next to the OS image (not saved)  // save state file (F2 save, F3 load)
+    int speed = 100;   // percent of real time; 0 = unlimited (turbo)
+    double measured_speed = 100;  // percent, averaged (shown in the status bar)
+    uint64_t speed_clock0 = 0;
+    std::chrono::steady_clock::time_point speed_t0{};
+    std::vector<int16_t> sound_buf;
+
+    // Joysticks: SDL game controllers (first = port A, second = port B) and, optionally, the
+    // keyboard on port A (cursor keys, Right Ctrl = fire 1, Right Alt = fire 2; those keys are
+    // then not passed to the OSCA keyboard).
+    std::vector<SDL_GameController*> pads;
+    bool kb_joystick = false;
+    uint8_t kb_joy_bits = 0;
+    std::string status;  // last message shown in the menu bar
+    std::vector<uint8_t> rom;
+    std::vector<uint8_t> osf;
+
+    // Input.
+    bool screen_focused = false;
+    bool mouse_captured = false;
+    std::set<SDL_Scancode> keys_down;  // host keys currently forwarded to the PS/2 keyboard
+    int mouse_dx = 0, mouse_dy = 0;
+    osca::KeyTyper typer;
+
+    // SD card.
+    osca::SdHost sd;
+    char sd_path_buf[1024] = {};
+    std::chrono::steady_clock::time_point next_sd_poll{};
+};
+
+bool read_file(const std::string& path, std::vector<uint8_t>& out) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) {
+        return false;
+    }
+    out.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    return true;
+}
+
+void usage(const char* argv0) {
+    std::fprintf(stderr,
+                 "usage: %s [options]\n"
+                 "  --rom FILE   FPGA boot ROM image (default: rom_617.bin in the data folders)\n"
+                 "  --os FILE    FLOS .OSF file to fast-boot (default: FLOSv614.OSF in the data folders)\n"
+                 "               Data folders: ~/.local/share/osca-emu, <prefix>/share/osca-emu,\n"
+                 "               /usr/local/share/osca-emu, /usr/share/osca-emu\n"
+                 "  --vga        VGA jumper fitted (60 Hz timing)\n"
+                 "  --pcb N      PCB version reported in the hardware ID (1-3, default 3)\n"
+                 "  --paused     start with emulation paused\n"
+                 "  --sd IMAGE   insert an SD card image (raw FAT16 image, see tools/mksdimg.sh)\n"
+                 "  --sd-ro      ... read-only\n"
+                 "  --sdhc       ... present it as an SDHC card (block addressing)\n"
+                 "  --no-sd-auto don't re-insert the card automatically when the image changes\n"
+                 "  --type TEXT  type TEXT on the keyboard ~6 s after boot (\\n = Enter)\n"
+                 "  --no-sound   no audio output\n"
+                 "  --symbols F  load debugger symbols (pasmo --equ output; repeatable; re-read when\n"
+                 "               the file changes). FLOS_variables.symbol and OSCA_hardware_equates.asm\n"
+                 "               load from the data folders\n"
+                 "  --break A    PC breakpoint at an address ($hex) or label (repeatable)\n"
+                 "  --send-run F after boot, run program F through the serial link (FLOS RX !)\n"
+                 "  --view AREA  screen area: tv (default, as a standard TV shows it), display (all\n"
+                 "               lines OSCA outputs) or raw (whole raster incl. blanking)\n"
+                 "  --screenshot FILE.ppm [--after SECONDS]\n"
+                 "               save the rendered window after SECONDS (default 3) and quit\n",
+                 argv0);
+}
+
+bool parse_args(int argc, char** argv, Options& o) {
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        auto next = [&](std::string& dst) {
+            if (i + 1 >= argc) {
+                return false;
+            }
+            dst = argv[++i];
+            return true;
+        };
+        std::string val;
+        if (a == "--rom" && next(o.rom_path)) continue;
+        if (a == "--os" && next(o.os_path)) continue;
+        if (a == "--vga") { o.vga = true; continue; }
+        if (a == "--paused") { o.paused = true; continue; }
+        if (a == "--pcb" && next(val)) { o.pcb = std::atoi(val.c_str()); continue; }
+        if (a == "--screenshot" && next(o.screenshot)) continue;
+        if (a == "--sd" && next(o.sd_path)) continue;
+        if (a == "--sd-ro") { o.sd_ro = true; continue; }
+        if (a == "--sdhc") { o.sdhc = true; continue; }
+        if (a == "--no-sd-auto") { o.sd_auto = false; continue; }
+        if (a == "--type" && next(val)) {
+            for (size_t k = 0; k < val.size(); ++k) {
+                if (val[k] == '\\' && k + 1 < val.size() && val[k + 1] == 'n') {
+                    o.type_text += '\n';
+                    ++k;
+                } else {
+                    o.type_text += val[k];
+                }
+            }
+            continue;
+        }
+        if (a == "--after" && next(val)) { o.screenshot_after = std::atof(val.c_str()); continue; }
+        if (a == "--view" && next(val) && (o.view = parse_view(val)) >= 0) continue;
+        if (a == "--no-sound") { o.sound = false; continue; }
+        if (a == "--symbols" && next(val)) { o.symbol_files.push_back(val); continue; }
+        if (a == "--break" && next(val)) { o.breaks.push_back(val); continue; }
+        if (a == "--send-run" && next(o.send_run)) continue;
+        usage(argv[0]);
+        return false;
+    }
+    return true;
+}
+
+// Fast-boot FLOS (or reset into the ROM if no OS file is available).
+void boot(AppState& s) {
+    s.machine.set_vga_jumper(s.opt.vga);
+    s.machine.set_pcb_version(s.opt.pcb);
+    std::string err;
+    if (!s.rom.empty()) {
+        s.machine.load_rom(s.rom, &err);
+    }
+    if (!s.osf.empty()) {
+        if (s.machine.fast_boot(s.osf, &err)) {
+            s.status = "FLOS booted";
+            return;
+        }
+        s.status = "OS load failed: " + err;
+    }
+    s.machine.reset();
+}
+
+void release_all_keys(AppState& s);
+
+std::string serial_link_path() { return paths::runtime_dir() + "/osca-serial"; }
+
+void set_serial_pty(AppState& s, bool on) {
+    s.serial_pty_on = on;
+    if (!on) {
+        s.pty.close();
+        return;
+    }
+    std::string err;
+    if (!s.pty.is_open() && !s.pty.open(serial_link_path(), &err)) {
+        s.status = err;
+        s.serial_pty_on = false;
+    }
+}
+
+// Sends the serial file now (FLOS must be waiting in RX).
+void serial_send(AppState& s, uint64_t delay_clocks) {
+    std::string err;
+    if (!s.sender.start(s.serial_file, s.machine.clock_count() + delay_clocks, &err)) {
+        s.status = err;
+    }
+}
+
+// Types "rx !" and sends the serial file once FLOS waits for it.
+void serial_send_and_run(AppState& s, bool restart) {
+    if (!s.serial_file[0]) {
+        s.status = "Set the file to send in the Serial menu first";
+        return;
+    }
+    s.sender.cancel();
+    if (restart) {
+        boot(s);
+        release_all_keys(s);
+        s.running = true;
+        s.send_stage = 1;
+        s.send_type_frame = s.machine.video().frame_count() + 25;  // FLOS takes keys from ~frame 20
+    } else {
+        s.typer.type("rx !\n");
+        s.send_stage = 2;
+    }
+}
+
+// After every slice of emulation: moves serial data between the OSCA and the host side.
+void serial_step(AppState& s) {
+    if (s.send_stage == 1 && s.machine.video().frame_count() >= s.send_type_frame) {
+        s.typer.type("rx !\n");
+        s.send_stage = 2;
+    }
+    if (s.send_stage == 2 && !s.typer.busy()) {
+        serial_send(s, osca::kMasterClockHz / 4);  // RX empties the receive buffer as it starts
+        s.send_stage = 0;
+    }
+    if (s.sender.active()) {
+        if (s.sender.pump(s.machine.serial(), s.machine.clock_count())) {
+            s.status = s.sender.message();
+        }
+    } else {
+        s.pty.pump(s.machine.serial());
+    }
+}
+
+// Execute one instruction; if it is a CALL / RST / DJNZ / block instruction, run until it returns.
+void step_over(osca::Machine& m, bool& running) {
+    const uint16_t pc = m.instruction_pc();
+    const auto line = osca::debug::disassemble(m, pc);
+    const uint8_t op = line.bytes[0];
+    const uint8_t op2 = line.bytes[1];
+    const bool is_call = op == 0xCD || (op & 0xC7) == 0xC4;  // CALL nn / CALL cc,nn
+    const bool is_rst = (op & 0xC7) == 0xC7;
+    const bool is_djnz = op == 0x10;
+    const bool is_block = op == 0xED && (op2 & 0xF4) == 0xB0;  // LDIR/LDDR/CPIR/INIR/OTIR...
+    if (!(is_call || is_rst || is_djnz || is_block)) {
+        m.step_instruction();
+        return;
+    }
+    // Run at full speed until the instruction after it (or another stop).
+    m.stop_on().temp_pc = static_cast<uint16_t>(pc + line.length);
+    running = true;
+}
+
+bool save_window_ppm(SDL_Renderer* r, const std::string& path) {
+    int w = 0, h = 0;
+    if (SDL_GetRendererOutputSize(r, &w, &h) != 0) {
+        return false;
+    }
+    std::vector<uint8_t> px(static_cast<size_t>(w) * h * 3);
+    if (SDL_RenderReadPixels(r, nullptr, SDL_PIXELFORMAT_RGB24, px.data(), w * 3) != 0) {
+        return false;
+    }
+    FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) {
+        return false;
+    }
+    std::fprintf(f, "P6\n%d %d\n255\n", w, h);
+    std::fwrite(px.data(), 1, px.size(), f);
+    std::fclose(f);
+    return true;
+}
+
+// Release every key the emulated keyboard thinks is held (on focus loss).
+void release_all_keys(AppState& s) {
+    for (SDL_Scancode sc : s.keys_down) {
+        osca::Ps2Code code;
+        if (osca::sdl_to_ps2(sc, &code) && code.break_len) {
+            s.machine.keyboard().key_break(code.brk, code.break_len);
+        }
+    }
+    s.keys_down.clear();
+}
+
+void set_mouse_capture(AppState& s, bool on) {
+    s.mouse_captured = on;
+    SDL_SetRelativeMouseMode(on ? SDL_TRUE : SDL_FALSE);
+    s.mouse_dx = s.mouse_dy = 0;
+    s.status = on ? "mouse captured - Ctrl+F12 to release" : "mouse released";
+}
+
+void sd_insert(AppState& s) {
+    s.sd.path = s.sd_path_buf;
+    std::string msg;
+    s.sd.insert(s.machine.sd(), &msg);
+    s.status = msg;
+}
+
+void sd_eject(AppState& s) {
+    s.sd.eject(s.machine.sd());
+    s.status = "SD card ejected - the image can now be changed outside the emulator";
+}
+
+void draw_sd_menu(AppState& s) {
+    if (!ImGui::BeginMenu("SD card")) {
+        return;
+    }
+    osca::SdCard& card = s.machine.sd();
+    if (card.inserted()) {
+        ImGui::TextDisabled("Inserted: %s%s", card.path().c_str(), card.read_only() ? " (read-only)" : "");
+        ImGui::TextDisabled("%llu sectors (%llu MB), %s; %llu read / %llu written",
+                            static_cast<unsigned long long>(card.sectors()),
+                            static_cast<unsigned long long>(card.sectors() / 2048), card.sdhc() ? "SDHC" : "SDSC",
+                            static_cast<unsigned long long>(card.sectors_read()),
+                            static_cast<unsigned long long>(card.sectors_written()));
+        if (!card.last_error().empty()) {
+            ImGui::TextColored(ImVec4(1, 0.4f, 0.4f, 1), "%s", card.last_error().c_str());
+        }
+        if (ImGui::MenuItem("Eject", "F10")) {
+            sd_eject(s);
+        }
+        if (ImGui::MenuItem("Re-insert (eject + insert)")) {
+            sd_eject(s);
+            sd_insert(s);
+        }
+    } else {
+        ImGui::TextDisabled("No card inserted%s", s.sd.changed_since_eject() ? " (image changed since eject)" : "");
+        ImGui::SetNextItemWidth(420);
+        ImGui::InputText("Image", s.sd_path_buf, sizeof(s.sd_path_buf));
+        if (ImGui::MenuItem("Insert", "F10")) {
+            sd_insert(s);
+        }
+    }
+    ImGui::Separator();
+    ImGui::MenuItem("Read-only (next insert)", nullptr, &s.sd.read_only);
+    ImGui::MenuItem("SDHC (next insert)", nullptr, &s.sd.sdhc);
+    ImGui::MenuItem("Re-insert automatically when the image changes", nullptr, &s.sd.auto_reinsert);
+    ImGui::Separator();
+    ImGui::TextDisabled("To edit the image on the host: Eject, then");
+    ImGui::TextDisabled("  udisksctl loop-setup -f IMAGE      -> /dev/loopN");
+    ImGui::TextDisabled("  udisksctl mount -b /dev/loopNp1    (edit the files)");
+    ImGui::TextDisabled("  udisksctl unmount -b /dev/loopNp1");
+    ImGui::TextDisabled("  udisksctl loop-delete -b /dev/loopN");
+    ImGui::TextDisabled("(or mtools: mcopy -i IMAGE@@1M ...). The card is re-inserted");
+    ImGui::TextDisabled("once the image is detached; then type MOUNT in FLOS.");
+    ImGui::EndMenu();
+}
+
+std::string save_screenshot(AppState& s);
+
+std::string save_state_file(AppState& s, const std::string& path) {
+    const std::vector<uint8_t> st = s.machine.save_state();
+    const size_t slash = path.find_last_of('/');
+    if (slash != std::string::npos) paths::ensure_dir(path.substr(0, slash));
+    FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) return "Could not write " + path;
+    const bool ok = std::fwrite(st.data(), 1, st.size(), f) == st.size();
+    return (std::fclose(f) == 0 && ok) ? "State saved to " + path : "Could not write " + path;
+}
+
+std::string load_state_file(AppState& s, const std::string& path) {
+    std::vector<uint8_t> st;
+    if (!read_file(path, st)) return "Could not read " + path;
+    std::string err;
+    if (!s.machine.load_state(st, &err)) return path + ": " + err;
+    release_all_keys(s);
+    return "State loaded from " + path + " (the SD card image is not part of it)";
+}
+
+void draw_menu(AppState& s) {
+    if (!ImGui::BeginMainMenuBar()) {
+        return;
+    }
+    if (ImGui::BeginMenu("Machine")) {
+        if (ImGui::MenuItem("Run", "F5", s.running)) {
+            s.running = !s.running;
+        }
+        if (ImGui::MenuItem("Restart", "F9")) {
+            boot(s);
+        }
+        if (ImGui::MenuItem("NMI", "F11")) {
+            s.machine.press_nmi();
+        }
+        ImGui::Separator();
+        if (ImGui::MenuItem("Type clipboard text")) {
+            if (char* t = SDL_GetClipboardText()) {
+                std::string text;
+                for (const char* p = t; *p; ++p) {
+                    if (*p != '\r') text += *p;
+                }
+                s.typer.type(text);
+                SDL_free(t);
+            }
+        }
+        if (ImGui::MenuItem("Capture mouse", "Ctrl+F12", s.mouse_captured)) {
+            set_mouse_capture(s, !s.mouse_captured);
+        }
+        ImGui::Separator();
+        if (ImGui::MenuItem("Quick save state", "F2")) s.status = save_state_file(s, s.state_path);
+        if (ImGui::MenuItem("Quick load state", "F3")) s.status = load_state_file(s, s.state_path);
+        if (ImGui::BeginMenu("State file")) {
+            ImGui::SetNextItemWidth(260);
+            ImGui::InputText("##sp", s.state_path, sizeof(s.state_path));
+            if (ImGui::MenuItem("Save to this file")) s.status = save_state_file(s, s.state_path);
+            if (ImGui::MenuItem("Load from this file")) s.status = load_state_file(s, s.state_path);
+            ImGui::TextDisabled("Not included: the SD card image, debugger settings.");
+            ImGui::EndMenu();
+        }
+        ImGui::Separator();
+        if (ImGui::MenuItem("Save screenshot", "F12")) {
+            s.status = save_screenshot(s);
+        }
+        if (ImGui::BeginMenu("Speed")) {
+            for (int pct : {25, 50, 100, 200, 400, 0}) {
+                char label[32];
+                std::snprintf(label, sizeof(label), pct ? "%d%%" : "Unlimited", pct);
+                if (ImGui::MenuItem(label, pct == 0 ? "F4" : nullptr, s.speed == pct)) s.speed = pct;
+            }
+            ImGui::TextDisabled("Sound is muted at other speeds than 100%%.");
+            ImGui::EndMenu();
+        }
+        if (ImGui::MenuItem("Sound", nullptr, s.sound_on, s.audio_dev != 0)) {
+            s.sound_on = !s.sound_on;
+        }
+        ImGui::SetNextItemWidth(160);
+        ImGui::SliderInt("Volume", &s.volume, 0, 100, "%d%%");
+        ImGui::Separator();
+        if (ImGui::MenuItem("Keyboard joystick (port A)", nullptr, s.kb_joystick)) {
+            s.kb_joystick = !s.kb_joystick;
+            s.kb_joy_bits = 0;
+        }
+        ImGui::TextDisabled("  cursor keys, R-Ctrl fire 1, R-Alt fire 2");
+        ImGui::TextDisabled("Game controllers: %d (1st = port A, 2nd = port B)", static_cast<int>(s.pads.size()));
+        ImGui::Separator();
+        if (ImGui::MenuItem("Quit")) {
+            s.quit = true;
+        }
+        ImGui::EndMenu();
+    }
+    draw_sd_menu(s);
+    if (ImGui::BeginMenu("Serial")) {
+        if (ImGui::MenuItem("Pseudo-terminal for PC tools", nullptr, s.serial_pty_on)) {
+            set_serial_pty(s, !s.serial_pty_on);
+        }
+        if (s.pty.is_open()) {
+            ImGui::TextDisabled("  %s -> %s", s.pty.link().c_str(), s.pty.device().c_str());
+            ImGui::TextDisabled("  e.g. v6-send prog.bin (with FLOS in RX; it finds this link itself)");
+        }
+        ImGui::Separator();
+        ImGui::SetNextItemWidth(320);
+        ImGui::InputTextWithHint("##sf", "file to send", s.serial_file, sizeof(s.serial_file));
+        const bool have = s.serial_file[0] != 0;
+        if (ImGui::MenuItem("Send file (FLOS waiting in RX)", nullptr, false, have && !s.sender.active())) {
+            serial_send(s, 0);
+        }
+        if (ImGui::MenuItem("Send and run (types RX !)", nullptr, false, have)) {
+            serial_send_and_run(s, false);
+        }
+        if (ImGui::MenuItem("Restart, send and run", "Shift+F9", false, have)) {
+            serial_send_and_run(s, true);
+        }
+        if (s.sender.active() && ImGui::MenuItem("Cancel transfer")) {
+            s.sender.cancel();
+            s.status = s.sender.message();
+        }
+        ImGui::Separator();
+        ImGui::TextDisabled("%d baud (set by the OSCA)  %s", s.machine.serial().baud(),
+                            s.sender.active() ? s.sender.message().c_str() : "");
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("View")) {
+        if (ImGui::BeginMenu("Screen area")) {
+            ImGui::RadioButton("TV (standard PAL TV)", &s.view, 0);
+            ImGui::RadioButton("Whole display (all lines OSCA outputs)", &s.view, 1);
+            ImGui::RadioButton("Raw raster (incl. blanking / sync)", &s.view, 2);
+            ImGui::EndMenu();
+        }
+        if (ImGui::MenuItem("Reset layout")) {
+            s.reset_layout = true;
+        }
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("Debug")) {
+        ImGui::MenuItem("CPU", nullptr, &s.dbg.show_cpu);
+        ImGui::MenuItem("Memory", nullptr, &s.dbg.show_memory);
+        ImGui::MenuItem("OSCA hardware", nullptr, &s.dbg.show_osca);
+        ImGui::MenuItem("Video memory", nullptr, &s.dbg.show_viewer);
+        ImGui::Separator();
+        ImGui::MenuItem("ImGui demo", nullptr, &s.show_imgui_demo);
+        ImGui::EndMenu();
+    }
+    ImGui::Separator();
+    // Emulation speed over the last half second.
+    {
+        const auto now = std::chrono::steady_clock::now();
+        const double el = std::chrono::duration<double>(now - s.speed_t0).count();
+        if (el >= 0.5) {
+            const uint64_t clk = s.machine.clock_count();
+            s.measured_speed = (clk - s.speed_clock0) * 100.0 / (el * osca::kMasterClockHz);
+            s.speed_clock0 = clk;
+            s.speed_t0 = now;
+        }
+    }
+    if (s.running) {
+        ImGui::TextDisabled("RUNNING %3.0f%%  %s", s.measured_speed, s.status.c_str());
+    } else {
+        ImGui::TextDisabled("PAUSED  %s", s.status.c_str());
+    }
+    ImGui::EndMainMenuBar();
+}
+
+// Sound output: 48 kHz stereo, queued. Emulation follows real time, so the queue stays short;
+// beyond kMaxLatency the excess is dropped (after a stall), and it is cleared when muted.
+void open_sound(AppState& s) {
+    SDL_AudioSpec want{}, have{};
+    want.freq = 48000;
+    want.format = AUDIO_S16SYS;
+    want.channels = 2;
+    want.samples = 512;
+    s.audio_dev = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
+    if (!s.audio_dev) {
+        std::fprintf(stderr, "warning: no sound output: %s\n", SDL_GetError());
+        return;
+    }
+    s.machine.audio().set_output_rate(have.freq);
+    SDL_PauseAudioDevice(s.audio_dev, 0);
+}
+
+// Saves the emulated screen (the current screen area) as a PNG with lines doubled, so it has
+// the proportions of the picture on a monitor. Returns the status message.
+std::string save_screenshot(AppState& s) {
+    const osca::Video& v = s.machine.video();
+    const osca::Video::Area a = s.view == 0 ? v.tv_area() : s.view == 1 ? v.display_area() : v.raw_area();
+    const int w = (a.x1 - a.x0) * 2, h = (a.y1 - a.y0) * 2;
+    std::vector<uint32_t> px(static_cast<size_t>(w) * h);
+    for (int y = 0; y < h; ++y) {
+        const uint32_t* src = v.frame() + (a.y0 + y / 2) * osca::Video::kFbWidth + (a.x0 - osca::Video::kFbFirstX) * 2;
+        std::copy(src, src + w, px.begin() + static_cast<std::ptrdiff_t>(y) * w);
+    }
+    char stamp[64];
+    const std::time_t t = std::time(nullptr);
+    std::strftime(stamp, sizeof(stamp), "osca_%Y%m%d-%H%M%S.png", std::localtime(&t));
+    const std::string name = paths::pictures_dir() + "/" + stamp;
+    return osca::write_png(name, px.data(), w, h, w) ? std::string("Saved ") + name
+                                                     : std::string("Could not write ") + name;
+}
+
+void pump_sound(AppState& s) {
+    s.sound_buf.clear();
+    s.machine.audio().take_samples(s.sound_buf);
+    if (!s.audio_dev) {
+        return;
+    }
+    if (!s.sound_on || s.speed != 100 || s.sound_buf.empty()) {  // other speeds: muted
+        if (!s.sound_on || s.speed != 100) SDL_ClearQueuedAudio(s.audio_dev);
+        return;
+    }
+    constexpr uint32_t kMaxLatency = 48000 * 4 * 15 / 100;  // 150 ms of 16-bit stereo, in bytes
+    const uint32_t queued = SDL_GetQueuedAudioSize(s.audio_dev);
+    if (queued > kMaxLatency) {
+        return;
+    }
+    for (int16_t& v : s.sound_buf) {
+        v = static_cast<int16_t>(v * s.volume / 100);
+    }
+    SDL_QueueAudio(s.audio_dev, s.sound_buf.data(), static_cast<uint32_t>(s.sound_buf.size() * sizeof(int16_t)));
+}
+
+// Keyboard joystick: the joystick bit for a host key, or 0.
+uint8_t kb_joy_bit(SDL_Scancode sc) {
+    switch (sc) {
+        case SDL_SCANCODE_UP: return 0x01;
+        case SDL_SCANCODE_DOWN: return 0x02;
+        case SDL_SCANCODE_LEFT: return 0x04;
+        case SDL_SCANCODE_RIGHT: return 0x08;
+        case SDL_SCANCODE_RCTRL: return 0x10;
+        case SDL_SCANCODE_RALT: return 0x20;
+        default: return 0;
+    }
+}
+
+void open_pads(AppState& s) {
+    for (SDL_GameController* p : s.pads) SDL_GameControllerClose(p);
+    s.pads.clear();
+    for (int i = 0; i < SDL_NumJoysticks(); ++i) {
+        if (SDL_IsGameController(i)) {
+            if (SDL_GameController* p = SDL_GameControllerOpen(i)) s.pads.push_back(p);
+        }
+    }
+}
+
+// Joystick bits from a game controller: d-pad or left stick, A / B (or X / Y) = fire 1 / 2.
+uint8_t pad_bits(SDL_GameController* p) {
+    const auto btn = [&](SDL_GameControllerButton b) { return SDL_GameControllerGetButton(p, b) != 0; };
+    const int ax = SDL_GameControllerGetAxis(p, SDL_CONTROLLER_AXIS_LEFTX);
+    const int ay = SDL_GameControllerGetAxis(p, SDL_CONTROLLER_AXIS_LEFTY);
+    constexpr int kDead = 12000;
+    uint8_t b = 0;
+    if (btn(SDL_CONTROLLER_BUTTON_DPAD_UP) || ay < -kDead) b |= 0x01;
+    if (btn(SDL_CONTROLLER_BUTTON_DPAD_DOWN) || ay > kDead) b |= 0x02;
+    if (btn(SDL_CONTROLLER_BUTTON_DPAD_LEFT) || ax < -kDead) b |= 0x04;
+    if (btn(SDL_CONTROLLER_BUTTON_DPAD_RIGHT) || ax > kDead) b |= 0x08;
+    if (btn(SDL_CONTROLLER_BUTTON_A) || btn(SDL_CONTROLLER_BUTTON_X)) b |= 0x10;
+    if (btn(SDL_CONTROLLER_BUTTON_B) || btn(SDL_CONTROLLER_BUTTON_Y)) b |= 0x20;
+    return b;
+}
+
+void update_joysticks(AppState& s) {
+    uint8_t a = s.kb_joystick ? s.kb_joy_bits : 0;
+    uint8_t b = 0;
+    if (!s.pads.empty()) a |= pad_bits(s.pads[0]);
+    if (s.pads.size() > 1) b |= pad_bits(s.pads[1]);
+    s.machine.set_joystick(0, a);
+    s.machine.set_joystick(1, b);
+}
+
+void draw_screen_window(AppState& s, SDL_Texture* tex) {
+    const osca::Video& v = s.machine.video();
+    // Each scanline is shown two pixels tall so that low-res pixels are roughly square (PAL 4:3).
+    const osca::Video::Area a = s.view == 2 ? v.raw_area() : s.view == 1 ? v.display_area() : v.tv_area();
+    const int x0 = a.x0, x1 = a.x1, y0 = a.y0, y1 = a.y1;
+    const float src_w = static_cast<float>((x1 - x0) * 2);  // hi-res pixels
+    const float src_h = static_cast<float>(y1 - y0);
+    const float aspect_w = src_w;
+    const float aspect_h = src_h * 2.0f;
+
+    const UiLayout::Rect& r = s.dbg.layout.screen;
+    ImGui::SetNextWindowPos(ImVec2(r.x, r.y), s.dbg.layout_cond);
+    ImGui::SetNextWindowSize(ImVec2(r.w, r.h), s.dbg.layout_cond);
+    if (ImGui::Begin("Screen", nullptr, ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse)) {
+        s.screen_focused = ImGui::IsWindowFocused();
+        const ImVec2 avail = ImGui::GetContentRegionAvail();
+        // Integer scaling only (1 hi-res pixel x 2 lines at 1x, then 2x, 3x, ...), centred in the
+        // window; below 1x the picture is shown at 1x and clipped.
+        const float fit = std::min(avail.x / aspect_w, avail.y / aspect_h);
+        const float scale = std::max(1.0f, std::floor(fit));
+        const ImVec2 cur = ImGui::GetCursorPos();
+        ImGui::SetCursorPos(ImVec2(cur.x + std::max(0.0f, std::floor((avail.x - aspect_w * scale) / 2)),
+                                   cur.y + std::max(0.0f, std::floor((avail.y - aspect_h * scale) / 2))));
+        const float fw = static_cast<float>(osca::Video::kFbWidth);
+        const float fh = static_cast<float>(osca::Video::kFbHeight);
+        const ImVec2 uv0(((x0 - osca::Video::kFbFirstX) * 2) / fw, y0 / fh);
+        const ImVec2 uv1(((x1 - osca::Video::kFbFirstX) * 2) / fw, y1 / fh);
+        ImGui::Image(reinterpret_cast<ImTextureID>(tex), ImVec2(aspect_w * scale, aspect_h * scale), uv0, uv1);
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Left) && s.machine.mouse().streaming() && !s.mouse_captured) {
+            set_mouse_capture(s, true);
+        }
+    } else {
+        s.screen_focused = false;
+    }
+    ImGui::End();
+}
+
+// Settings kept between runs: ~/.config/osca-emu/osca.ini, one "key = value" per line. Read
+// before the command line, which overrides it; written on exit. An osca.ini in the current
+// folder (from earlier versions) is read once if there is none there yet.
+std::string config_file() { return paths::config_dir() + "/osca.ini"; }
+
+void load_config(AppState& s) {
+    std::ifstream f(config_file());
+    if (!f) f.open("osca.ini");
+    std::string line;
+    while (std::getline(f, line)) {
+        const size_t eq = line.find('=');
+        if (line.empty() || line[0] == '#' || eq == std::string::npos) continue;
+        auto trim = [](std::string t) {
+            while (!t.empty() && std::isspace(static_cast<unsigned char>(t.back()))) t.pop_back();
+            while (!t.empty() && std::isspace(static_cast<unsigned char>(t.front()))) t.erase(t.begin());
+            return t;
+        };
+        const std::string key = trim(line.substr(0, eq)), val = trim(line.substr(eq + 1));
+        if (key == "sd") s.opt.sd_path = val;
+        else if (key == "view" && parse_view(val) >= 0) s.opt.view = parse_view(val);
+        else if (key == "sound") s.sound_on = val != "0";
+        else if (key == "volume") s.volume = std::clamp(std::atoi(val.c_str()), 0, 100);
+        else if (key == "keyboard_joystick") s.kb_joystick = val != "0";
+        else if (key == "state_file" && !val.empty()) std::snprintf(s.state_path, sizeof(s.state_path), "%s", val.c_str());
+        else if (key == "symbols" && !val.empty()) s.opt.symbol_files.push_back(val);
+        else if (key == "serial_pty") s.serial_pty_on = val != "0";
+        else if (key == "rom" && !val.empty()) s.opt.rom_path = val;
+        else if (key == "os" && !val.empty()) s.opt.os_path = val;
+        else if (key == "serial_file") std::snprintf(s.serial_file, sizeof(s.serial_file), "%s", val.c_str());
+    }
+}
+
+void save_config(AppState& s) {
+    paths::ensure_dir(paths::config_dir());
+    FILE* f = std::fopen(config_file().c_str(), "w");
+    if (!f) return;
+    static const char* kViews[] = {"tv", "display", "raw"};
+    std::fprintf(f, "# OSCA emulator settings (written on exit; command-line options override them)\n");
+    std::fprintf(f, "# rom = FILE / os = FILE use another boot ROM / FLOS than the data folders' ones\n");
+    if (!s.cfg_rom.empty()) std::fprintf(f, "rom = %s\n", s.cfg_rom.c_str());
+    if (!s.cfg_os.empty()) std::fprintf(f, "os = %s\n", s.cfg_os.c_str());
+    std::fprintf(f, "sd = %s\n", s.machine.sd().inserted() ? paths::absolute(s.sd_path_buf).c_str() : "");
+    std::fprintf(f, "view = %s\n", kViews[std::clamp(s.view, 0, 2)]);
+    std::fprintf(f, "sound = %d\n", s.sound_on ? 1 : 0);
+    std::fprintf(f, "volume = %d\n", s.volume);
+    std::fprintf(f, "keyboard_joystick = %d\n", s.kb_joystick ? 1 : 0);
+    if (paths::user_data_dir() + "/osca.state" != s.state_path) {
+        std::fprintf(f, "state_file = %s\n", paths::absolute(s.state_path).c_str());
+    }
+    std::fprintf(f, "serial_pty = %d\n", s.serial_pty_on ? 1 : 0);
+    std::fprintf(f, "serial_file = %s\n", s.serial_file);
+    for (const auto& sym : s.dbg.symbol_files) {
+        if (std::find(s.auto_symbols.begin(), s.auto_symbols.end(), sym) == s.auto_symbols.end()) {
+            std::fprintf(f, "symbols = %s\n", paths::absolute(sym).c_str());
+        }
+    }
+    std::fclose(f);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    AppState s;
+    std::snprintf(s.state_path, sizeof(s.state_path), "%s/osca.state", paths::user_data_dir().c_str());
+    load_config(s);
+    s.cfg_rom = s.opt.rom_path;  // remembered as set in osca.ini, not as given on the command line
+    s.cfg_os = s.opt.os_path;
+    if (!parse_args(argc, argv, s.opt)) {
+        return 2;
+    }
+    // Boot ROM and FLOS: required. Without them there is nothing to run.
+    {
+        std::string problems;
+        auto need = [&](std::string& path, const char* name, const char* what, std::vector<uint8_t>& out) {
+            if (path.empty()) path = paths::find_data(name);
+            if (path.empty()) {
+                problems += std::string("No ") + what + " (" + name + ") found. Looked in:\n";
+                for (const auto& d : paths::data_dirs()) problems += "  " + d + "\n";
+            } else if (!read_file(path, out)) {
+                problems += std::string("Cannot read the ") + what + ": " + path + "\n";
+            }
+        };
+        need(s.opt.rom_path, "rom_617.bin", "boot ROM", s.rom);
+        need(s.opt.os_path, "FLOSv614.OSF", "FLOS image", s.osf);
+        if (!problems.empty()) {
+            problems += "\nInstall the emulator (cmake --install) or put the files in " + paths::user_data_dir() +
+                        ",\nor give them with --rom / --os.";
+            std::fprintf(stderr, "%s\n", problems.c_str());
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "OSCA emulator", problems.c_str(), nullptr);
+            return 1;
+        }
+    }
+    s.view = s.opt.view;
+    s.sd.read_only = s.opt.sd_ro;
+    s.sd.sdhc = s.opt.sdhc;
+    s.sd.auto_reinsert = s.opt.sd_auto;
+    std::snprintf(s.sd_path_buf, sizeof(s.sd_path_buf), "%s", s.opt.sd_path.c_str());
+    if (!s.opt.sd_path.empty()) {
+        sd_insert(s);
+        std::fprintf(stderr, "%s\n", s.status.c_str());
+    }
+    boot(s);
+    s.running = !s.opt.paused;
+    if (s.serial_pty_on) {
+        set_serial_pty(s, true);
+    }
+    if (!s.opt.send_run.empty()) {
+        std::snprintf(s.serial_file, sizeof(s.serial_file), "%s", s.opt.send_run.c_str());
+        s.send_stage = 1;
+        s.send_type_frame = s.machine.video().frame_count() + 25;
+    }
+    {
+        // Symbols: FLOS's variables and the OSCA register names (data folders), then the user's.
+        for (const char* name : {"FLOS_variables.symbol", "OSCA_hardware_equates.asm"}) {
+            const std::string f = paths::find_data(name);
+            if (!f.empty()) {
+                s.dbg.add_symbol_file(f);
+                s.auto_symbols.push_back(f);
+            }
+        }
+        for (const auto& f : s.opt.symbol_files) {
+            s.dbg.add_symbol_file(f);
+            std::fprintf(stderr, "%s\n", s.dbg.sym_status.c_str());
+        }
+        s.dbg.reload_symbols_if_changed();
+        for (const auto& b : s.opt.breaks) {
+            uint32_t a;
+            if (s.dbg.parse_address(b.c_str(), a)) {
+                s.machine.set_breakpoint(static_cast<uint16_t>(a), true);
+            } else {
+                std::fprintf(stderr, "warning: --break %s: not an address or known label\n", b.c_str());
+            }
+        }
+    }
+    bool type_pending = !s.opt.type_text.empty();
+
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_TIMER | SDL_INIT_GAMECONTROLLER | SDL_INIT_AUDIO) != 0) {
+        std::fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
+        return 1;
+    }
+
+    const float ui_scale = ImGui_ImplSDL2_GetContentScaleForDisplay(0);
+    const auto flags = static_cast<SDL_WindowFlags>(SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
+    SDL_Window* window = SDL_CreateWindow("OSCA Emulator", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+                                          static_cast<int>(UiLayout::kMainWidth * ui_scale), static_cast<int>(UiLayout::kMainHeight * ui_scale),
+                                          flags);
+    if (!window) {
+        std::fprintf(stderr, "SDL_CreateWindow failed: %s\n", SDL_GetError());
+        return 1;
+    }
+    SDL_Renderer* renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_PRESENTVSYNC | SDL_RENDERER_ACCELERATED);
+    if (!renderer) {
+        std::fprintf(stderr, "SDL_CreateRenderer failed: %s\n", SDL_GetError());
+        return 1;
+    }
+
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    // Window layout next to the settings. An imgui.ini in the current folder (earlier versions)
+    // is taken over once.
+    static const std::string imgui_ini = paths::config_dir() + "/imgui.ini";
+    paths::ensure_dir(paths::config_dir());
+    if (FILE* probe = std::fopen(imgui_ini.c_str(), "r")) {
+        std::fclose(probe);
+    } else {
+        std::vector<uint8_t> old;
+        if (read_file("imgui.ini", old)) {
+            if (FILE* out = std::fopen(imgui_ini.c_str(), "wb")) {
+                std::fwrite(old.data(), 1, old.size(), out);
+                std::fclose(out);
+            }
+        }
+    }
+    io.IniFilename = imgui_ini.c_str();
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    ImGui::StyleColorsDark();
+    ImGuiStyle& style = ImGui::GetStyle();
+    style.ScaleAllSizes(ui_scale);
+    style.FontScaleDpi = ui_scale;
+    s.dbg.layout = UiLayout::compute(ui_scale);
+    if (s.opt.sound) {
+        open_sound(s);
+    }
+    ImGui_ImplSDL2_InitForSDLRenderer(window, renderer);
+    ImGui_ImplSDLRenderer2_Init(renderer);
+
+    SDL_Texture* screen = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
+                                            osca::Video::kFbWidth, osca::Video::kFbHeight);
+    SDL_SetTextureScaleMode(screen, SDL_ScaleModeNearest);
+    SDL_Texture* viewer = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
+                                            DebuggerUi::kViewerW, DebuggerUi::kViewerH);
+    SDL_SetTextureScaleMode(viewer, SDL_ScaleModeNearest);
+    s.dbg.viewer_tex = viewer;
+    uint64_t shown_frame = ~0ull;
+
+    auto last = std::chrono::steady_clock::now();
+    const auto start_time = last;
+
+    while (!s.quit) {
+        SDL_Event ev;
+        while (SDL_PollEvent(&ev)) {
+            ImGui_ImplSDL2_ProcessEvent(&ev);
+            if (ev.type == SDL_QUIT) {
+                s.quit = true;
+            } else if (ev.type == SDL_WINDOWEVENT && ev.window.event == SDL_WINDOWEVENT_CLOSE &&
+                       ev.window.windowID == SDL_GetWindowID(window)) {
+                s.quit = true;
+            } else if ((ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP) && ev.key.keysym.sym == SDLK_F12 &&
+                       (ev.key.keysym.mod & KMOD_CTRL)) {
+                if (ev.type == SDL_KEYDOWN && !ev.key.repeat) {
+                    set_mouse_capture(s, !s.mouse_captured);
+                }
+            } else if ((ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP) && (s.screen_focused || s.mouse_captured)) {
+                // Screen has focus: keys go to the OSCA's PS/2 keyboard (the keyboard does its own repeat).
+                const SDL_Scancode sc = ev.key.keysym.scancode;
+                osca::Ps2Code code;
+                if (const uint8_t jb = s.kb_joystick ? kb_joy_bit(sc) : 0) {
+                    if (ev.type == SDL_KEYDOWN) s.kb_joy_bits |= jb;
+                    else s.kb_joy_bits &= static_cast<uint8_t>(~jb);
+                } else if (!ev.key.repeat && osca::sdl_to_ps2(sc, &code)) {
+                    if (ev.type == SDL_KEYDOWN) {
+                        s.machine.keyboard().key_make(code.make, code.make_len);
+                        s.keys_down.insert(sc);
+                    } else if (s.keys_down.erase(sc) && code.break_len) {
+                        s.machine.keyboard().key_break(code.brk, code.break_len);
+                    }
+                }
+            } else if (ev.type == SDL_KEYDOWN && !ev.key.repeat) {
+                switch (ev.key.keysym.sym) {
+                    case SDLK_F5: s.running = !s.running; break;
+                    case SDLK_F7: if (!s.running) s.dbg.request_step = true; break;
+                    case SDLK_F8:
+                        if (s.running) break;
+                        if (ev.key.keysym.mod & KMOD_SHIFT) s.dbg.request_step_out = true;
+                        else s.dbg.request_step_over = true;
+                        break;
+                    case SDLK_F6: if (!s.running) s.dbg.request_frame = true; break;
+                    case SDLK_F4: s.speed = s.speed == 0 ? 100 : 0; break;
+                    case SDLK_F12: s.status = save_screenshot(s); break;
+                    case SDLK_F2: s.status = save_state_file(s, s.state_path); break;
+                    case SDLK_F3: s.status = load_state_file(s, s.state_path); break;
+                    case SDLK_F9:
+                        if (ev.key.keysym.mod & KMOD_SHIFT) serial_send_and_run(s, true);
+                        else s.dbg.request_boot = true;
+                        break;
+                    case SDLK_F11: s.dbg.request_nmi = true; break;
+                    case SDLK_F10: s.machine.sd().inserted() ? sd_eject(s) : sd_insert(s); break;
+                    default: break;
+                }
+            } else if (ev.type == SDL_CONTROLLERDEVICEADDED || ev.type == SDL_CONTROLLERDEVICEREMOVED) {
+                open_pads(s);
+            } else if (ev.type == SDL_MOUSEMOTION && s.mouse_captured) {
+                s.mouse_dx += ev.motion.xrel;
+                s.mouse_dy -= ev.motion.yrel;  // PS/2: up is positive
+            }
+        }
+        // Keyboard focus moved away from the screen: don't leave keys stuck down.
+        if (!s.screen_focused && !s.mouse_captured && !s.keys_down.empty()) {
+            release_all_keys(s);
+        }
+        if (!s.screen_focused && !s.mouse_captured) {
+            s.kb_joy_bits = 0;
+        }
+        update_joysticks(s);
+        // Hand the keyboard to the OSCA (not ImGui keyboard navigation) while the screen has focus.
+        if (s.screen_focused || s.mouse_captured) {
+            io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;
+        } else {
+            io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+        }
+        if (s.mouse_captured) {
+            const uint32_t b = SDL_GetRelativeMouseState(nullptr, nullptr);
+            const uint8_t buttons = static_cast<uint8_t>(((b & SDL_BUTTON_LMASK) ? 1 : 0) |
+                                                         ((b & SDL_BUTTON_RMASK) ? 2 : 0) |
+                                                         ((b & SDL_BUTTON_MMASK) ? 4 : 0));
+            const int dx = std::clamp(s.mouse_dx, -255, 255);
+            const int dy = std::clamp(s.mouse_dy, -255, 255);
+            if (!s.machine.mouse().streaming()) {
+                s.mouse_dx = s.mouse_dy = 0;  // nobody listening
+            } else if (s.machine.mouse().try_move(dx, dy, buttons)) {
+                s.mouse_dx -= dx;
+                s.mouse_dy -= dy;
+            }
+        }
+        // SD image watcher.
+        if (std::chrono::steady_clock::now() >= s.next_sd_poll) {
+            s.next_sd_poll = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+            std::string msg;
+            if (s.sd.poll(s.machine.sd(), &msg)) {
+                s.status = msg;
+            }
+        }
+        if (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) {
+            SDL_Delay(10);
+            continue;
+        }
+
+        // Debugger requests.
+        if (s.dbg.request_step) {
+            s.machine.step_instruction();
+        }
+        if (s.dbg.request_step_over) {
+            step_over(s.machine, s.running);
+        }
+        if (s.dbg.request_step_out) {
+            s.machine.stop_on().sp_above = s.machine.cpu().sp;
+            s.running = true;
+        }
+        if (s.dbg.request_run_to >= 0) {
+            s.machine.stop_on().temp_pc = s.dbg.request_run_to;
+            s.running = true;
+        }
+        if (s.dbg.request_frame) {
+            s.machine.stop_on().frame = s.machine.video().frame_count() + 1;
+            s.running = true;
+        }
+        if (!s.running) {
+            // Paused by hand: drop one-shot stops that were not reached.
+            auto& st = s.machine.stop_on();
+            st.temp_pc = st.sp_above = -1;
+            st.frame = 0;
+        }
+        if (s.dbg.request_nmi) {
+            s.machine.press_nmi();
+        }
+        if (s.dbg.request_boot) {
+            boot(s);
+        }
+        s.dbg.request_step = s.dbg.request_step_over = s.dbg.request_nmi = s.dbg.request_boot = false;
+        s.dbg.request_step_out = s.dbg.request_frame = false;
+        s.dbg.request_run_to = -1;
+
+        // Advance emulation by the real time elapsed (capped to avoid a spiral after stalls).
+        const auto now = std::chrono::steady_clock::now();
+        const double dt = std::min(std::chrono::duration<double>(now - last).count(), 0.1);
+        last = now;
+        if (type_pending && s.machine.video().frame_count() >= 300) {  // give FLOS time to start
+            s.typer.type(s.opt.type_text);
+            type_pending = false;
+        }
+        if (s.running) {
+            s.typer.update(s.machine.keyboard(), s.machine.clock_count());
+            if (s.speed == 0) {
+                // Unlimited: emulate in one-line steps for most of a 60 Hz host frame.
+                const auto until = now + std::chrono::milliseconds(13);
+                do {
+                    s.machine.run(1024 * 16);
+                    s.typer.update(s.machine.keyboard(), s.machine.clock_count());
+                    serial_step(s);
+                } while (!s.machine.breakpoint_hit() && std::chrono::steady_clock::now() < until);
+            } else {
+                // In 2 ms slices, so serial answers (each block's "OK") get through quickly.
+                uint64_t left = static_cast<uint64_t>(dt * osca::kMasterClockHz * s.speed / 100);
+                constexpr uint64_t kSlice = osca::kMasterClockHz / 500;
+                while (left && !s.machine.breakpoint_hit()) {
+                    const uint64_t n = std::min(left, kSlice);
+                    left -= std::min(left, s.machine.run(n));
+                    s.typer.update(s.machine.keyboard(), s.machine.clock_count());
+                    serial_step(s);
+                }
+            }
+            pump_sound(s);
+            if (s.machine.breakpoint_hit()) {
+                s.running = false;
+                char msg[96];
+                std::snprintf(msg, sizeof(msg), "Stopped at %04X: %s", s.machine.instruction_pc(),
+                              s.machine.stop_reason().c_str());
+                s.status = msg;
+                s.dbg.stop_message = msg;
+            }
+        } else if (s.audio_dev) {
+            SDL_ClearQueuedAudio(s.audio_dev);  // paused: stop the sound now
+        }
+
+        // Upload the latest completed frame. When paused, show the frame being built.
+        if (s.machine.video().frame_count() != shown_frame || !s.running) {
+            shown_frame = s.machine.video().frame_count();
+            SDL_UpdateTexture(screen, nullptr, s.machine.video().frame(),
+                              osca::Video::kFbWidth * static_cast<int>(sizeof(uint32_t)));
+        }
+
+        ImGui_ImplSDLRenderer2_NewFrame();
+        ImGui_ImplSDL2_NewFrame();
+        ImGui::NewFrame();
+
+        // Default layout on first use (no imgui.ini entry); View > Reset layout forces it for one frame.
+        s.dbg.layout_cond = s.reset_layout ? ImGuiCond_Always : ImGuiCond_FirstUseEver;
+        s.reset_layout = false;
+        draw_menu(s);
+        draw_screen_window(s, screen);
+        s.dbg.draw(s.machine, s.running);
+        if (!s.dbg.viewer_pixels.empty()) {  // video memory viewer drew something: show it this frame
+            SDL_UpdateTexture(viewer, nullptr, s.dbg.viewer_pixels.data(), DebuggerUi::kViewerW * 4);
+            s.dbg.viewer_pixels.clear();
+        }
+        if (s.focus_screen) {
+            // After the other panels: new windows take focus when they first appear.
+            ImGui::SetWindowFocus("Screen");
+            s.focus_screen = false;
+        }
+        if (s.show_imgui_demo) {
+            ImGui::ShowDemoWindow(&s.show_imgui_demo);
+        }
+
+        ImGui::Render();
+        SDL_RenderSetScale(renderer, io.DisplayFramebufferScale.x, io.DisplayFramebufferScale.y);
+        SDL_SetRenderDrawColor(renderer, 24, 24, 28, 255);
+        SDL_RenderClear(renderer);
+        ImGui_ImplSDLRenderer2_RenderDrawData(ImGui::GetDrawData(), renderer);
+        if (!s.opt.screenshot.empty() &&
+            std::chrono::duration<double>(now - start_time).count() >= s.opt.screenshot_after) {
+            if (!save_window_ppm(renderer, s.opt.screenshot)) {
+                std::fprintf(stderr, "screenshot failed: %s\n", SDL_GetError());
+            }
+            s.quit = true;
+        }
+        SDL_RenderPresent(renderer);
+    }
+
+    ImGui_ImplSDLRenderer2_Shutdown();
+    ImGui_ImplSDL2_Shutdown();
+    ImGui::DestroyContext();
+    SDL_DestroyTexture(screen);
+    SDL_DestroyTexture(viewer);
+    SDL_DestroyRenderer(renderer);
+    if (s.audio_dev) {
+        SDL_CloseAudioDevice(s.audio_dev);
+    }
+    for (SDL_GameController* p : s.pads) SDL_GameControllerClose(p);
+    SDL_DestroyWindow(window);
+    s.dbg.stop_trace(s.machine);
+    if (s.opt.screenshot.empty()) {  // not for scripted screenshot runs
+        save_config(s);
+    }
+    SDL_Quit();
+    return 0;
+}

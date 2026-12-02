@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=OSCA Emulator
+GenericName=V6Z80P emulator
+Comment=Emulator and debugger for the V6Z80P / OSCA, running FLOS
+Exec=osca %f
+Icon=io.github.osca_emu
+Terminal=false
+Categories=Development;Emulator;
+Keywords=Z80;V6Z80P;FLOS;

@@ -1,0 +1,33 @@
+# Flatpak build:
+#   flatpak install flathub org.flatpak.Builder org.freedesktop.Sdk//26.08
+#   flatpak run org.flatpak.Builder --user --install --force-clean build-flatpak packaging/io.github.osca_emu.yml
+#   flatpak run io.github.osca_emu
+# Bundle to copy to another machine:
+#   flatpak build-bundle ~/.local/share/flatpak/repo osca-emu.flatpak io.github.osca_emu
+id: io.github.osca_emu
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+command: osca
+finish-args:
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --share=ipc
+  - --device=all          # GPU, game controllers
+  - --socket=pulseaudio
+  - --filesystem=home     # SD card images, programs to send, symbol files
+modules:
+  - name: osca-emu
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DOSCA_BUILD_TESTS=OFF
+    sources:
+      - type: dir
+        path: ..
+        skip:
+          - build
+          - build-flatpak
+          - .flatpak-builder
+          - research
+          - sd.img

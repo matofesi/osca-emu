@@ -1,0 +1,151 @@
+# OSCA Emulator
+
+An emulator for OSCA, the FPGA architecture of the V6Z80P, with a built-in debugger.
+See `PLAN.md` for the design and the phased plan.
+
+## Licence
+
+The emulator's code is MIT (`LICENSE`). The boot ROM and FLOS in `data/` are Phil Ruston's,
+free for non-profit, non-commercial use (`data/README.md`). Third-party code: `third_party/README.md`.
+
+V6Z80P documentation, FLOS sources and software: https://v6z80p.darkbyte.sk
+
+## Building (Linux)
+
+Requirements: a C++17 compiler, CMake ≥ 3.20, Ninja (optional), SDL2 development files.
+
+On Bazzite / Fedora Atomic the build runs inside the `osca-dev` distrobox:
+
+```sh
+distrobox create -n osca-dev -i registry.fedoraproject.org/fedora-toolbox:45 -Y
+distrobox enter osca-dev -- sudo dnf install -y gcc-c++ cmake ninja-build gdb 'pkgconfig(sdl2)' dosfstools mtools
+
+distrobox enter osca-dev -- cmake -S . -B build -G Ninja
+distrobox enter osca-dev -- cmake --build build
+distrobox enter osca-dev -- ./build/osca
+```
+
+## Installing
+
+```sh
+cmake --install build                    # /usr/local (sudo), or:
+cmake --install build --prefix ~/.local  # just for you
+```
+
+This installs `osca`, `osca_headless`, `v6-send`, `mksdimg.sh`, a desktop entry, and the
+program data (boot ROM, FLOS, symbol files from `data/`) in `<prefix>/share/osca-emu`.
+
+The emulator looks for the boot ROM and FLOS in, in order: `~/.local/share/osca-emu` (your
+own copies win), `<prefix>/share/osca-emu` next to the program, `/usr/local/share/osca-emu`,
+`/usr/share/osca-emu`, and `data/` when run from the source tree. If they are in none of them
+it says where it looked and quits. `--rom` / `--os` (or `rom =` / `os =` in the settings) use
+other files.
+
+Your files: settings and window layout in `~/.config/osca-emu/`, the quick save state in
+`~/.local/share/osca-emu/osca.state`, screenshots in `~/Pictures`. Nothing is written to the
+current folder. (An `osca.ini` / `imgui.ini` in the current folder from earlier versions is
+taken over on the first run.)
+
+Flatpak (needs `flatpak install --user flathub org.flatpak.Builder org.freedesktop.Sdk//26.08`):
+
+```sh
+flatpak run org.flatpak.Builder --user --install --force-clean build-flatpak packaging/io.github.osca_emu.yml
+flatpak build-bundle ~/.local/share/flatpak/repo osca-emu.flatpak io.github.osca_emu   # one file to copy
+flatpak install --user osca-emu.flatpak      # on the other machine (runtime comes from Flathub)
+flatpak run io.github.osca_emu --sd ~/sd.img
+```
+
+In the Flatpak the settings live in `~/.var/app/io.github.osca_emu/`, files must be under your
+home folder, and host tools can't reach the serial link (the built-in sender, Shift+F9, works).
+
+## Running
+
+```sh
+./build/osca                     # fast-boots FLOS (data/FLOSv614.OSF from a source build)
+./build/osca --vga               # VGA jumper fitted (60 Hz)
+./build/osca --os FILE.OSF --rom FILE.bin --paused
+./build/osca_headless --frames 150 --out screen.ppm   # no window: boot, run, dump screen
+./build/osca_headless --sd sd.img --type 'dir\n' --frames 600 --out dir.ppm
+./build/osca_headless ... --dump-video   # also print video registers, sprites, LineCop address
+./build/osca_headless ... --view tv      # screen area: tv / display / raw (default raw)
+./build/osca_headless ... --wav out.wav  # sound output of the run (48 kHz stereo)
+./build/osca_headless ... --joy 0,0x10@700 --mouse 10,-3,1@500   # joystick / mouse input at a frame
+./build/osca_headless ... --save-state s.state / --load-state s.state   # --out shot.png writes PNG
+./build/osca_headless ... --disasm 5000,20 --dump-z80 mem.bin   # debugging aids
+./build/osca_headless --sd sd.img --type 'cd demos\ntl31\n' --type-after 400 --type ' ' --type-after 1000 \
+    --frames 3000 --shots 1000,2000,3000 --shot-prefix shot_   # several key presses, several screenshots
+```
+
+Click the Screen window to give it focus: keys then go to the OSCA's PS/2 keyboard (by
+position, US layout). With the focus elsewhere: F5 run/pause, F7 step, F8 step over,
+Shift+F8 step out, F6 run to the end of the frame, F9 restart FLOS, F10 insert/eject the SD
+card, F11 NMI, F2 / F3 quick save / load state (`osca.state`; the SD image is not part of it),
+F4 unlimited speed, F12 PNG screenshot of the emulated screen.
+
+Serial link (FLOS `RX` / `FTX`): the serial port is on a pseudo-terminal linked at
+`$XDG_RUNTIME_DIR/osca-serial`, so PC tools use it like a USB adapter, e.g. `v6-send prog.bin`
+with FLOS waiting in `RX !` (v6-send uses that link when the emulator runs, else `/dev/ttyUSB0`). The Serial menu also sends a file itself; Shift+F9 restarts FLOS,
+types `RX !` and sends the file (fast edit-assemble-run loop), as does `./build/osca --send-run prog.bin`.
+
+Settings (SD image, screen area, sound, volume, keyboard joystick, state file, symbol files,
+serial) are kept in `~/.config/osca-emu/osca.ini`; command-line options override them. Ctrl+F12 captures / releases the mouse (clicking the screen also captures it
+once a program has enabled the mouse, e.g. `MOUSE`).
+
+Joysticks: game controllers (first = port A, second = port B), or the keyboard joystick on
+port A (Machine menu; cursor keys, Right Ctrl / Right Alt fire).
+
+Debugger: the CPU panel has disassembly, breakpoints (PC, memory read/write, port IN/OUT,
+interrupt, raster line), an instruction trace and symbols; View > Video memory shows VRAM or
+sprite RAM as pictures. Symbol files are pasmo `--equ` style and are re-read when they change.
+
+## SD card
+
+The SD card is a raw disk image file (FAT16, MBR or "superfloppy"). Make one from a
+directory (needs `util-linux`, `dosfstools`, `mtools`; no root):
+
+```sh
+tools/mksdimg.sh -s 128 sd.img V6_SD_card   # the V6Z80P SD card files
+./build/osca --sd sd.img            # also --sd-ro, --sdhc, --no-sd-auto, --no-sound
+./build/osca --sd sd.img --symbols myprog.sym --break main   # debugger symbols / breakpoints
+./build/osca --sd sd.img --view display   # screen area: tv (default), display, raw; also View menu
+```
+
+FLOS sees it as `VOL0:` at boot. Writes go straight to the file.
+
+To change the image while the emulator runs:
+
+1. Eject the card (F10 or SD card menu).
+2. Change the image, e.g. with mtools (`mcopy -i sd.img@@1M file.flx ::/`) or by mounting it:
+   ```sh
+   udisksctl loop-setup -f sd.img          # -> /dev/loopN
+   udisksctl mount -b /dev/loopNp1         # edit files under the printed mount point
+   udisksctl unmount -b /dev/loopNp1
+   udisksctl loop-delete -b /dev/loopN
+   ```
+3. The emulator re-inserts the card by itself once the file has changed and is no longer
+   attached to a loop device (or insert it from the menu). Type `MOUNT` in FLOS.
+
+The emulator refuses to insert a card read/write while its image is attached to a loop
+device, and ejects it if the image gets attached while inserted, so the host and FLOS never
+write to the same FAT at once.
+
+## Tests
+
+```sh
+./build/osca_tests                 # unit tests (fast)
+ctest --test-dir build -LE slow    # everything except the Z80 exercisers
+ctest --test-dir build -L slow     # ZEXDOC + ZEXALL (~3-4 minutes each)
+```
+
+## Layout
+
+```
+core/        emulator core (no SDL/ImGui dependency)
+app/         SDL2 + Dear ImGui front end
+debug/       debugger components
+tests/       unit tests, Z80 exerciser runner, test data
+tools/       helper scripts (mksdimg.sh: SD card images, v6-send: serial file transfer)
+data/        program data installed with the emulator (boot ROM, FLOS, symbol files)
+packaging/   desktop entry, icon, AppStream metadata, Flatpak manifest
+third_party/ vendored libraries (see third_party/README.md)
+```
