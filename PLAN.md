@@ -61,9 +61,12 @@ reference - is not part of this repository; the originals are at https://v6z80p.
   - Line draw: from the schematic, the line starts on the reg3/reg7 **MSB** write and plots exactly `length`
     pixels (end point not drawn; 0 = nothing). The earlier length+1 rule was a wrong fix for spira, whose
     segments looked dashed only because the start fired on the LSB. Fixes the Lyra ball's leftover dots.
-  - LineCop timing: the next line is built before the LineCop runs, and the LineCop waits on the line being
-    fetched: "wait L" changes the palette from line L-1 and bitmap registers from L+1 (Lyra intro bar).
-    Unconfirmed alternative (user recollection): palette on the line after the write, bitmap 3 lines after.
+  - LineCop timing, measured on the user's Tang Nano OSCA (2026-12-03, `tests/hw/lctiming.asm`, reader
+    `tests/hw/lctiming_read.py`): "wait L" changes the palette from line L-1 and vreg_vidctrl (location set
+    A/B) from L+1, but a bitplane location register write from line L, one line earlier. The LineCop now runs
+    before the line build; location registers ($240-$27F) and its own address ($20D-$20F) are written at
+    once, other writes after the build. Only picshow and selectro (pointer changes) render differently, by one
+    line at their joins.
   - Raster: framebuffer rows are hardware lines; the counter software sees starts at hardware line 21
     (video_sync_gen7 adjusted_linecount), vertical sync is hardware lines 0-7, VRT (status bit 0) is
     hardware line 311 = counter 290 (was 311: 21 lines less vertical blank than the real board).
@@ -82,8 +85,12 @@ reference - is not part of this repository; the originals are at https://v6z80p.
     holds its counter at 0 (end of frame through vertical sync), as the manual warns.
   - Checked: playwav (output matches the source WAV), modplay (4 channels), loopback (scene order matches the
     Tang Nano capture).
-  - Open: pt3play enables the video IRQ ($88) with raster line 0 but its handler only services the audio loop
-    flag and never clears the video flag, so the CPU never leaves the handler. Does it work on the real board?
+  - pt3play (2026-12-03): broken on the hardware too (user's Tang Nano port of OSCA: some sound, then hangs). It
+    enables the video IRQ ($88, bit 3) but its handler only services the audio loop flag and never clears the
+    video flag; that flag is latched every frame whether enabled or not (video_registers_659: fdce set by the
+    line match, cleared only by vreg_rasthi bit 7), so the handler re-enters forever and the player in the main
+    loop never runs. The Tang's "some sound" is old RAM content looping (the emulator's RAM starts zeroed).
+    Patching the byte at file offset $186 from $88 to $90 (audio IRQ, bit 4) makes it play in the emulator.
 - **P6 done** (2026-12-02): mouse and joysticks.
   - Mouse (PS/2 model from P2): FLOS `MOUSE` detects and enables it; the kernal's position follows the
     packets (checked in memory). No program on the card draws a pointer, so not checked visually.
@@ -135,6 +142,12 @@ reference - is not part of this repository; the originals are at https://v6z80p.
     ~/.local/share/osca-emu, <prefix>/share, /usr/local/share, /usr/share, source-tree data/; error and
     exit if missing. User files in XDG folders (`app/paths.*`). Desktop entry, icon, metainfo, Flatpak
     manifest in `packaging/`.
+  - `--no-debugger`: only the Screen (frameless, fills the window under the menu bar), window sized to the
+    screen area at the largest integer scale that fits the display (re-sized when the area changes), no
+    Debug menu / debugger keys, window layout not saved. ImGui demo removed (not used; MIT needs only the
+    licence notice). CPU panel: NMI / Restart right-aligned, apart from the debugging buttons.
+  - File dialogs (`app/file_dialog.*`, nativefiledialog-extended with the XDG desktop portal backend, on a
+    worker thread): SD card > Choose / Change image..., Serial "..." for the file to send.
   - Left: Windows / macOS build (pseudo-terminal is Unix only). Dropped: PIC communication (VERS).
   - Skipped: keymap option (keys map by position, so FLOS's own keymap decides the layout).
 

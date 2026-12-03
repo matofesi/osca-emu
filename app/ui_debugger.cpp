@@ -246,7 +246,19 @@ void DebuggerUi::draw_cpu(osca::Machine& m, bool& running) {
     if (ImGui::Button("Frame")) request_frame = true;
     tip("F6: run to the end of the frame");
     ImGui::EndDisabled();
-    ImGui::SameLine();
+    // Machine buttons at the right end of the bar, apart from the debugging ones.
+    {
+        const ImGuiStyle& st = ImGui::GetStyle();
+        const float w = ImGui::CalcTextSize("NMI").x + ImGui::CalcTextSize("Restart").x + 4 * st.FramePadding.x +
+                        st.ItemSpacing.x;
+        ImGui::SameLine();
+        const float right = ImGui::GetWindowContentRegionMax().x - w;
+        if (right > ImGui::GetCursorPosX() + 2 * st.ItemSpacing.x) {
+            ImGui::SetCursorPosX(right);
+        } else {
+            ImGui::SameLine(0, 2 * st.ItemSpacing.x);
+        }
+    }
     if (ImGui::Button("NMI")) request_nmi = true;
     tip("F11: the board's NMI button");
     ImGui::SameLine();

@@ -13,7 +13,7 @@ ALLOWED = {
     'audio': {'mute_', 'out_rate_'},
     'serial': {'in_', 'out_'},
     'sd_card': {'io_error_', 'path_', 'read_only_', 'sdhc_', 'sectors_', 'sectors_read_', 'sectors_written_'},
-    'machine': {'breakpoint_count_', 'breakpoint_hit_', 'breakpoints_', 'joy_', 'last_line_', 'nmi_prev_',
+    'machine': {'breakpoint_count_', 'breakpoint_hit_', 'breakpoints_', 'joy_', 'linecop_deferred_', 'linecop_deferring_', 'last_line_', 'nmi_prev_',
                 'pending_stop_', 'stop_on_', 'stop_reason_', 'video_access_', 'watch_active_', 'watchpoints_'},
 }
 MEMBER = re.compile(r'^\s+(?:mutable\s+)?[A-Za-z_:<>, 0-9]+?\s+([a-z_0-9]+_)\s*(?:=|\{|;|\[)', re.M)

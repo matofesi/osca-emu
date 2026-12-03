@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "chips/z80.h"
@@ -275,6 +276,10 @@ private:
     int      linecop_wait_line_ = 0;
     bool     linecop_waiting_ = false;
     void run_linecop(int line);
+    void linecop_write(uint16_t reg, uint8_t value);
+    // While the LineCop runs ahead of the line build: writes that must wait for the build.
+    bool linecop_deferring_ = false;
+    std::vector<std::pair<uint16_t, uint8_t>> linecop_deferred_;
 };
 
 }  // namespace osca

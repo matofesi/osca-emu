@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
 project(osca_emu VERSION 0.1.0 LANGUAGES C CXX)
+# Release date of this version (AppStream metainfo, shown by flatpak / software centres).
+set(OSCA_RELEASE_DATE "2026-12-03")
+configure_file(packaging/io.github.osca_emu.metainfo.xml.in ${CMAKE_CURRENT_BINARY_DIR}/io.github.osca_emu.metainfo.xml @ONLY)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -55,6 +58,7 @@ target_compile_options(osca_core PRIVATE ${OSCA_WARNINGS})
 add_executable(osca_headless app/headless.cpp app/paths.cpp app/serial_pty.cpp app/serial_sender.cpp)
 target_link_libraries(osca_headless PRIVATE osca_core)
 target_compile_options(osca_headless PRIVATE ${OSCA_WARNINGS})
+target_compile_definitions(osca_headless PRIVATE OSCA_VERSION="${PROJECT_VERSION}")
 
 # ---------------------------------------------------------------------------
 # Application
@@ -68,23 +72,31 @@ if(OSCA_BUILD_APP)
     ${IMGUI_DIR}/imgui_draw.cpp
     ${IMGUI_DIR}/imgui_tables.cpp
     ${IMGUI_DIR}/imgui_widgets.cpp
-    ${IMGUI_DIR}/imgui_demo.cpp
     ${IMGUI_DIR}/backends/imgui_impl_sdl2.cpp
     ${IMGUI_DIR}/backends/imgui_impl_sdlrenderer2.cpp
   )
   target_include_directories(imgui PUBLIC ${IMGUI_DIR} ${IMGUI_DIR}/backends)
   target_link_libraries(imgui PUBLIC SDL2::SDL2)
 
+  # System file dialog: XDG desktop portal over D-Bus (no GTK; works in the Flatpak too).
+  set(NFD_PORTAL ON CACHE BOOL "" FORCE)
+  set(NFD_WAYLAND OFF CACHE BOOL "" FORCE)  # only for attaching the dialog to our window
+  set(NFD_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+  set(NFD_INSTALL OFF CACHE BOOL "" FORCE)
+  add_subdirectory(${THIRD_PARTY}/nfd EXCLUDE_FROM_ALL)
+
   add_executable(osca
     app/main.cpp
+    app/file_dialog.cpp
     app/keymap.cpp
     app/ui_debugger.cpp
     app/paths.cpp
     app/serial_pty.cpp
     app/serial_sender.cpp
   )
-  target_link_libraries(osca PRIVATE osca_core imgui SDL2::SDL2)
+  target_link_libraries(osca PRIVATE osca_core imgui SDL2::SDL2 nfd)
   target_compile_options(osca PRIVATE ${OSCA_WARNINGS})
+  target_compile_definitions(osca PRIVATE OSCA_VERSION="${PROJECT_VERSION}")
 endif()
 
 # ---------------------------------------------------------------------------
@@ -128,7 +140,7 @@ if(OSCA_BUILD_APP)
   install(TARGETS osca RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
   install(FILES packaging/io.github.osca_emu.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
   install(FILES packaging/io.github.osca_emu.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
-  install(FILES packaging/io.github.osca_emu.metainfo.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
+  install(FILES ${CMAKE_CURRENT_BINARY_DIR}/io.github.osca_emu.metainfo.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
 endif()
 install(PROGRAMS tools/v6-send tools/mksdimg.sh DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES data/rom_617.bin data/FLOSv614.OSF data/FLOS_variables.symbol data/OSCA_hardware_equates.asm

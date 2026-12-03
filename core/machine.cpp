@@ -252,14 +252,23 @@ void Machine::tick_devices() {
     audio_.tick();
     serial_.tick();
     if (video_.tick()) {
-        // The LineCop compares its waits with the line being fetched (the next one), but only
-        // gets the bus after that fetch has started. So "wait L" changes the palette from
-        // line L-1 and bitmap registers from line L+1 (The Lyra 3.1 intro relies on this).
+        // The LineCop compares its waits with the line being fetched (the next one). Measured on
+        // the hardware (tests/hw/lctiming.asm, Tang Nano OSCA): "wait L" changes the palette from
+        // line L-1 and vreg_vidctrl (bitmap set A/B) from line L+1, but a bitplane location
+        // register write already reaches the line being fetched (from line L). So the LineCop
+        // runs before the line is built, with only the location registers (and its own address)
+        // written at once; its other writes are applied after the build.
+        linecop_deferring_ = true;
+        run_linecop((video_.line() + 1) % video_.lines_per_frame());
+        linecop_deferring_ = false;
         video_.start_line();
+        for (const auto& [reg, value] : linecop_deferred_) {
+            linecop_write(reg, value);
+        }
+        linecop_deferred_.clear();
         // Audio DMA takes the bus for ~20 clocks at the start of every line (manual: timing detail).
         cpu_stall_ += kAudioDmaClocks;
         stall_total_ += kAudioDmaClocks;
-        run_linecop((video_.line() + 1) % video_.lines_per_frame());
         video_.finish_line_start();
     }
     // The blitter and line draw wait while the video system fetches the next line, and
@@ -341,6 +350,14 @@ uint32_t Machine::linecop_start() const {
     return (static_cast<uint32_t>(linecop_addr_[2] & 7) << 16 | linecop_addr_[1] << 8 | linecop_addr_[0]) & 0x7FFFE;
 }
 
+void Machine::linecop_write(uint16_t reg, uint8_t value) {
+    if (reg < 0x200) {
+        video_.write_palette(reg, value);
+    } else {
+        hw_write(reg, value);
+    }
+}
+
 void Machine::run_linecop(int line) {
     if (!(linecop_addr_[0] & 1)) {
         return;
@@ -373,10 +390,12 @@ void Machine::run_linecop(int line) {
             linecop_reg_ = w & 0x7FF;
         } else {  // write
             const uint8_t d = static_cast<uint8_t>(w);
-            if (linecop_reg_ < 0x200) {
-                video_.write_palette(linecop_reg_, d);
+            const bool now = (linecop_reg_ >= reg::kBitplaneFirst && linecop_reg_ <= reg::kBitplaneLast) ||
+                             (linecop_reg_ >= reg::kLinecopAddr0 && linecop_reg_ <= reg::kLinecopAddr2);
+            if (linecop_deferring_ && !now) {
+                linecop_deferred_.emplace_back(linecop_reg_, d);
             } else {
-                hw_write(linecop_reg_, d);
+                linecop_write(linecop_reg_, d);
             }
             if (w & 0x4000) {
                 linecop_reg_ = (linecop_reg_ + 1) & 0x7FF;

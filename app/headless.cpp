@@ -149,6 +149,10 @@ int main(int argc, char** argv) {
             }
             return argv[++i];
         };
+        if (a == "--version") {
+            std::printf("OSCA emulator (headless) %s\n", OSCA_VERSION);
+            return 0;
+        }
         if (a == "--rom") rom_path = next();
         else if (a == "--os") os_path = next();
         else if (a == "--frames") frames = std::atoi(next().c_str());

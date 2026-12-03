@@ -12,13 +12,13 @@ V6Z80P documentation, FLOS sources and software: https://v6z80p.darkbyte.sk
 
 ## Building (Linux)
 
-Requirements: a C++17 compiler, CMake ≥ 3.20, Ninja (optional), SDL2 development files.
+Requirements: a C++17 compiler, CMake ≥ 3.20, Ninja (optional), SDL2 and D-Bus (libdbus-1) development files.
 
 On Bazzite / Fedora Atomic the build runs inside the `osca-dev` distrobox:
 
 ```sh
 distrobox create -n osca-dev -i registry.fedoraproject.org/fedora-toolbox:45 -Y
-distrobox enter osca-dev -- sudo dnf install -y gcc-c++ cmake ninja-build gdb 'pkgconfig(sdl2)' dosfstools mtools
+distrobox enter osca-dev -- sudo dnf install -y gcc-c++ cmake ninja-build gdb 'pkgconfig(sdl2)' dbus-devel dosfstools mtools
 
 distrobox enter osca-dev -- cmake -S . -B build -G Ninja
 distrobox enter osca-dev -- cmake --build build
@@ -63,6 +63,7 @@ home folder, and host tools can't reach the serial link (the built-in sender, Sh
 ```sh
 ./build/osca                     # fast-boots FLOS (data/FLOSv614.OSF from a source build)
 ./build/osca --vga               # VGA jumper fitted (60 Hz)
+./build/osca --no-debugger       # just the screen (window sized to it, no debugger panels / menu)
 ./build/osca --os FILE.OSF --rom FILE.bin --paused
 ./build/osca_headless --frames 150 --out screen.ppm   # no window: boot, run, dump screen
 ./build/osca_headless --sd sd.img --type 'dir\n' --frames 600 --out dir.ppm
@@ -110,7 +111,9 @@ tools/mksdimg.sh -s 128 sd.img V6_SD_card   # the V6Z80P SD card files
 ./build/osca --sd sd.img --view display   # screen area: tv (default), display, raw; also View menu
 ```
 
-FLOS sees it as `VOL0:` at boot. Writes go straight to the file.
+FLOS sees it as `VOL0:` at boot. Writes go straight to the file. SD card > Choose image... (or
+Change image...) picks an image with the system file dialog and inserts it; the Serial menu's
+"..." button picks the file to send the same way.
 
 To change the image while the emulator runs:
 
