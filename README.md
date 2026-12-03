@@ -49,9 +49,8 @@ taken over on the first run.)
 Flatpak (needs `flatpak install --user flathub org.flatpak.Builder org.freedesktop.Sdk//26.08`):
 
 ```sh
-flatpak run org.flatpak.Builder --user --install --force-clean build-flatpak packaging/io.github.osca_emu.yml
-flatpak build-bundle ~/.local/share/flatpak/repo osca-emu.flatpak io.github.osca_emu   # one file to copy
-flatpak install --user osca-emu.flatpak      # on the other machine (runtime comes from Flathub)
+tools/make-flatpak.sh                        # build, install, write osca_emu-<version>_amd64.flatpak
+flatpak install --user osca_emu-0.1.0_amd64.flatpak   # on the other machine (runtime comes from Flathub)
 flatpak run io.github.osca_emu --sd ~/sd.img
 ```
 

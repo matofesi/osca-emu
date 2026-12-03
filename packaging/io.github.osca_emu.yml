@@ -3,7 +3,8 @@
 #   flatpak run org.flatpak.Builder --user --install --force-clean build-flatpak packaging/io.github.osca_emu.yml
 #   flatpak run io.github.osca_emu
 # Bundle to copy to another machine:
-#   flatpak build-bundle ~/.local/share/flatpak/repo osca-emu.flatpak io.github.osca_emu
+#   flatpak build-bundle ~/.local/share/flatpak/repo osca_emu-<version>_amd64.flatpak io.github.osca_emu
+# (tools/make-flatpak.sh does all of this and names the bundle from the version in CMakeLists.txt)
 id: io.github.osca_emu
 runtime: org.freedesktop.Platform
 runtime-version: '26.08'
