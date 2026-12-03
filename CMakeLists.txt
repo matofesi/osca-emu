@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(osca_emu VERSION 0.2.1 LANGUAGES C CXX)
+project(osca_emu VERSION 0.2.2 LANGUAGES C CXX)
 # Release date of this version (AppStream metainfo, shown by flatpak / software centres).
 set(OSCA_RELEASE_DATE "2026-12-03")
 configure_file(packaging/io.github.osca_emu.metainfo.xml.in ${CMAKE_CURRENT_BINARY_DIR}/io.github.osca_emu.metainfo.xml @ONLY)

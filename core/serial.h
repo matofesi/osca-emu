@@ -68,7 +68,7 @@ public:
 private:
     uint32_t byte_clocks() const;
 
-    uint8_t baud_sel_ = 0;
+    uint8_t baud_sel_ = 1;
     uint8_t rx_data_ = 0, rx_byte_ = 0, tx_byte_ = 0;
     bool rx_full_ = false;
     uint32_t rx_clocks_ = 0, tx_clocks_ = 0;

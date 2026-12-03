@@ -606,11 +606,18 @@ void draw_menu(AppState& s) {
             s.speed_t0 = now;
         }
     }
+    // A serial transfer in progress shows there instead of the last status message.
+    const bool sending = s.sender.active();
+    const char* status = sending ? s.sender.message().c_str() : s.status.c_str();
     if (s.running) {
-        ImGui::TextDisabled("RUNNING %3.0f%%  %s", s.measured_speed, s.status.c_str());
+        ImGui::TextDisabled("RUNNING %3.0f%%", s.measured_speed);
     } else {
-        ImGui::TextDisabled("PAUSED  %s", s.status.c_str());
+        ImGui::TextDisabled("PAUSED");
     }
+    if (sending) {
+        ImGui::ProgressBar(s.sender.percent() / 100.0f, ImVec2(ImGui::GetFontSize() * 8, 0), "");
+    }
+    ImGui::TextDisabled("%s", status);
     ImGui::EndMainMenuBar();
 }
 

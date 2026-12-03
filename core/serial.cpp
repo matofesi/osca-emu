@@ -8,7 +8,9 @@ constexpr int kBauds[4] = {57600, 115200, 14400, 28800};  // sys_baud_rate bits 
 }  // namespace
 
 void SerialPort::reset() {
-    baud_sel_ = 0;
+    // 115200 at power-up: nothing in the ROM, bootcode or FLOS writes the register on a normal
+    // boot, and FLOS documents 115200 as its default (BAUD.FLX switches to 57600).
+    baud_sel_ = 1;
     rx_data_ = rx_byte_ = tx_byte_ = 0;
     rx_full_ = false;
     rx_clocks_ = tx_clocks_ = 0;

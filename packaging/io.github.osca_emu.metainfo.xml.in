@@ -18,6 +18,9 @@
   <launchable type="desktop-id">io.github.osca_emu.desktop</launchable>
   <releases>
     <release version="@PROJECT_VERSION@" date="@OSCA_RELEASE_DATE@">
+      <description><p>The serial port starts at 115200 baud like the real board (was 57600), so the built-in sender is twice as fast. Transfer progress is shown in the status bar.</p></description>
+    </release>
+    <release version="0.2.1" date="2026-12-03">
       <description><p>Fixes the LineCop bitmap offset reset timing (The Lyra 3.1 bouncing ball part). The screen-only window remembers its size and can't be made smaller than the screen area.</p></description>
     </release>
     <release version="0.2.0" date="2026-12-03">

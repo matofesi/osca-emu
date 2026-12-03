@@ -48,7 +48,7 @@ struct SysPorts {
     uint8_t timer_reload = 0;    // $07 W
     uint8_t hw_settings = 0;     // $09 W
     uint8_t alt_write_page = 0;  // $0B
-    uint8_t baud_rate = 0;       // $0C W
+    uint8_t baud_rate = 1;       // $0C W (115200 at power-up)
     uint8_t pic_comms = 0;       // $0D W
     uint8_t io_pins = 0;         // $0E W
     uint8_t io_dir = 0xFF;       // $0F W
