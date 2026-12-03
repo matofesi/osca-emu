@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(osca_emu VERSION 0.1.0 LANGUAGES C CXX)
+project(osca_emu VERSION 0.2.0 LANGUAGES C CXX)
 # Release date of this version (AppStream metainfo, shown by flatpak / software centres).
 set(OSCA_RELEASE_DATE "2026-12-03")
 configure_file(packaging/io.github.osca_emu.metainfo.xml.in ${CMAKE_CURRENT_BINARY_DIR}/io.github.osca_emu.metainfo.xml @ONLY)
@@ -59,6 +59,13 @@ add_executable(osca_headless app/headless.cpp app/paths.cpp app/serial_pty.cpp a
 target_link_libraries(osca_headless PRIVATE osca_core)
 target_compile_options(osca_headless PRIVATE ${OSCA_WARNINGS})
 target_compile_definitions(osca_headless PRIVATE OSCA_VERSION="${PROJECT_VERSION}")
+if(WIN32)
+  # Known folders (paths.cpp); the C / C++ runtime linked in, so only SDL2.dll ships alongside.
+  enable_language(RC)
+  target_sources(osca_headless PRIVATE packaging/windows/osca.rc)  # manifest: UTF-8 file names
+  target_link_libraries(osca_headless PRIVATE shell32 ole32)
+  target_link_options(osca_headless PRIVATE -static)
+endif()
 
 # ---------------------------------------------------------------------------
 # Application
@@ -94,9 +101,19 @@ if(OSCA_BUILD_APP)
     app/serial_pty.cpp
     app/serial_sender.cpp
   )
+  if(WIN32)
+    target_link_libraries(osca PRIVATE SDL2::SDL2main)  # WinMain -> main; before SDL2 itself
+  endif()
   target_link_libraries(osca PRIVATE osca_core imgui SDL2::SDL2 nfd)
   target_compile_options(osca PRIVATE ${OSCA_WARNINGS})
   target_compile_definitions(osca PRIVATE OSCA_VERSION="${PROJECT_VERSION}")
+  if(WIN32)
+    enable_language(RC)
+    target_sources(osca PRIVATE packaging/windows/osca.rc)
+    set_target_properties(osca PROPERTIES WIN32_EXECUTABLE ON)  # GUI program: no console window
+    target_link_libraries(osca PRIVATE shell32 ole32)
+    target_link_options(osca PRIVATE -static)  # SDL2 stays a DLL (linked by full path)
+  endif()
 endif()
 
 # ---------------------------------------------------------------------------
@@ -118,6 +135,9 @@ if(OSCA_BUILD_TESTS)
   tests/test_debug.cpp
   )
   target_link_libraries(osca_tests PRIVATE osca_core)
+  if(WIN32)
+    target_link_options(osca_tests PRIVATE -static)
+  endif()
   target_compile_options(osca_tests PRIVATE ${OSCA_WARNINGS})
   add_test(NAME unit COMMAND osca_tests)
 

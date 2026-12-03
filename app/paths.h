@@ -8,6 +8,9 @@
 // User files: settings and window layout in $XDG_CONFIG_HOME/osca-emu (~/.config/osca-emu), save
 // states in $XDG_DATA_HOME/osca-emu, screenshots in ~/Pictures (or home), the serial-link
 // pseudo-terminal in $XDG_RUNTIME_DIR.
+// Windows (portable zip): data in <exe>/data (and <exe>/../data in a build tree), with the user's
+// own copies, settings, layout and save states in %APPDATA%/osca-emu; screenshots in Pictures.
+// Paths are UTF-8 with '/' separators.
 #pragma once
 
 #include <string>

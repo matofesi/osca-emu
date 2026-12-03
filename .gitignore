@@ -3,6 +3,7 @@ build/
 build-*/
 .flatpak-builder/
 *.flatpak
+osca_emu-*_win64.zip
 .cache/
 compile_commands.json
 

@@ -50,19 +50,33 @@ Flatpak (needs `flatpak install --user flathub org.flatpak.Builder org.freedeskt
 
 ```sh
 tools/make-flatpak.sh                        # build, install, write osca_emu-<version>_amd64.flatpak
-flatpak install --user osca_emu-0.1.0_amd64.flatpak   # on the other machine (runtime comes from Flathub)
+flatpak install --user osca_emu-<version>_amd64.flatpak # on the other machine (runtime comes from Flathub)
 flatpak run io.github.osca_emu --sd ~/sd.img
 ```
 
 In the Flatpak the settings live in `~/.var/app/io.github.osca_emu/`, files must be under your
 home folder, and host tools can't reach the serial link (the built-in sender, Shift+F9, works).
 
+## Windows
+
+A portable zip for Windows 10 / 11 (64-bit) is cross-compiled on Linux with MinGW-w64
+(Fedora: `mingw64-gcc-c++ mingw64-SDL2 mingw64-winpthreads-static`):
+
+```sh
+distrobox enter osca-dev -- tools/make-windows-zip.sh   # -> osca_emu-<version>_win64.zip
+```
+
+Unzip anywhere and run `osca.exe`; the boot ROM and FLOS are in `data\` next to it. Settings,
+window layout and save states are kept in `%APPDATA%\osca-emu`, screenshots go to Pictures.
+On Windows the serial link has only the built-in sender (Serial menu, Shift+F9); there is no
+pseudo-terminal for PC tools.
+
 ## Running
 
 ```sh
 ./build/osca                     # fast-boots FLOS (data/FLOSv614.OSF from a source build)
 ./build/osca --vga               # VGA jumper fitted (60 Hz)
-./build/osca --no-debugger       # just the screen (window sized to it, no debugger panels / menu)
+./build/osca --debug             # start in debugger mode (--no-debugger: just the screen)
 ./build/osca --os FILE.OSF --rom FILE.bin --paused
 ./build/osca_headless --frames 150 --out screen.ppm   # no window: boot, run, dump screen
 ./build/osca_headless --sd sd.img --type 'dir\n' --frames 600 --out dir.ppm
@@ -76,7 +90,11 @@ home folder, and host tools can't reach the serial link (the built-in sender, Sh
     --frames 3000 --shots 1000,2000,3000 --shot-prefix shot_   # several key presses, several screenshots
 ```
 
-Click the Screen window to give it focus: keys then go to the OSCA's PS/2 keyboard (by
+The emulator starts with just the screen, the window sized to it. Debug > Debugger switches
+to the debugger (panels, window layout kept in `imgui.ini`) and back; the next start uses the
+mode of the last run, unless `--debug` / `--no-debugger` say otherwise.
+
+In debugger mode, click the Screen window to give it focus: keys then go to the OSCA's PS/2 keyboard (by
 position, US layout). With the focus elsewhere: F5 run/pause, F7 step, F8 step over,
 Shift+F8 step out, F6 run to the end of the frame, F9 restart FLOS, F10 insert/eject the SD
 card, F11 NMI, F2 / F3 quick save / load state (`osca.state`; the SD image is not part of it),

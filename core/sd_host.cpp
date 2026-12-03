@@ -13,7 +13,7 @@
 namespace osca {
 
 namespace {
-std::string real_path(const std::string& p) {
+[[maybe_unused]] std::string real_path(const std::string& p) {
 #if defined(__linux__) || defined(__APPLE__)
     char buf[PATH_MAX];
     if (realpath(p.c_str(), buf)) {

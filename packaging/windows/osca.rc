@@ -1,0 +1,4 @@
+// Windows resources: manifest (UTF-8 file names, per-monitor DPI) and icon.
+#include <winuser.h>
+1 RT_MANIFEST "osca.manifest"
+1 ICON "osca.ico"

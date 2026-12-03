@@ -642,7 +642,11 @@ namespace {
 long long file_mtime(const std::string& path) {
     struct stat st{};
     if (stat(path.c_str(), &st) != 0) return -1;
+#if defined(_WIN32)
+    return static_cast<long long>(st.st_mtime) * 1000000000LL;  // whole seconds only
+#else
     return static_cast<long long>(st.st_mtime) * 1000000000LL + st.st_mtim.tv_nsec;
+#endif
 }
 }  // namespace
 

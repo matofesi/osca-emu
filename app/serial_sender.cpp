@@ -32,7 +32,7 @@ bool SerialSender::start(const std::string& path, uint64_t start_clock, std::str
         if (error) *error = path + " is empty";
         return false;
     }
-    name_ = path.substr(path.find_last_of('/') + 1);
+    name_ = path.substr(path.find_last_of("/\\") + 1);
     if (name_.size() > 16) name_.resize(15);  // as v6-send
     blocks_ = (data_.size() + 255) / 256;
     next_block_ = 0;
