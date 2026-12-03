@@ -85,12 +85,15 @@ reference - is not part of this repository; the originals are at https://v6z80p.
     holds its counter at 0 (end of frame through vertical sync), as the manual warns.
   - Checked: playwav (output matches the source WAV), modplay (4 channels), loopback (scene order matches the
     Tang Nano capture).
-  - pt3play (2026-12-03): broken on the hardware too (user's Tang Nano port of OSCA: some sound, then hangs). It
-    enables the video IRQ ($88, bit 3) but its handler only services the audio loop flag and never clears the
-    video flag; that flag is latched every frame whether enabled or not (video_registers_659: fdce set by the
-    line match, cleared only by vreg_rasthi bit 7), so the handler re-enters forever and the player in the main
-    loop never runs. The Tang's "some sound" is old RAM content looping (the emulator's RAM starts zeroed).
-    Patching the byte at file offset $186 from $88 to $90 (audio IRQ, bit 4) makes it play in the emulator.
+  - pt3play (2026-12-03): written for OSCA before v675, so it fails on v675+ hardware too (user's Tang Nano
+    port, OSCA v676: some sound, then hangs) and in the emulator, which follows v676. It writes $88 to
+    sys_irq_enable: before v675 bit 3 was the audio IRQ and bit 7 the master enable; v675 moved audio to
+    bit 4 and put the video IRQ on bit 3 (osca_version_info: "Audio interrupt moved to bit 4 of IRQ
+    enable"). So it now enables the video IRQ, which its audio-only handler never clears (the flag is
+    latched every frame, video_registers_659, cleared only by vreg_rasthi bit 7): the handler re-enters
+    forever and the player never runs. The Tang's "some sound" is old RAM content looping (the emulator's
+    RAM starts zeroed). Patching the byte at file offset $186 from $88 to $90 (audio IRQ, bit 4) makes it
+    play in the emulator.
 - **P6 done** (2026-12-02): mouse and joysticks.
   - Mouse (PS/2 model from P2): FLOS `MOUSE` detects and enables it; the kernal's position follows the
     packets (checked in memory). No program on the card draws a pointer, so not checked visually.
