@@ -90,7 +90,9 @@ pseudo-terminal for PC tools.
     --frames 3000 --shots 1000,2000,3000 --shot-prefix shot_   # several key presses, several screenshots
 ```
 
-The emulator starts with just the screen, the window sized to it. Debug > Debugger switches
+The emulator starts with just the screen, the window sized to it the first time (and when
+the screen area changes); after that it opens at the size you left it, never smaller than the
+screen area at 1x. Debug > Debugger switches
 to the debugger (panels, window layout kept in `imgui.ini`) and back; the next start uses the
 mode of the last run, unless `--debug` / `--no-debugger` say otherwise.
 

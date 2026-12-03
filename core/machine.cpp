@@ -390,7 +390,11 @@ void Machine::run_linecop(int line) {
             linecop_reg_ = w & 0x7FF;
         } else {  // write
             const uint8_t d = static_cast<uint8_t>(w);
-            const bool now = (linecop_reg_ >= reg::kBitplaneFirst && linecop_reg_ <= reg::kBitplaneLast) ||
+            // Location bytes (0-2 of each bitplane register) act from this line, as measured on
+            // the Tang; byte 3 (offset reset / modulo) keeps the "after the line" timing of
+            // other registers, so a reset at "wait L" restarts the fetch at line L+1.
+            const bool now = (linecop_reg_ >= reg::kBitplaneFirst && linecop_reg_ <= reg::kBitplaneLast &&
+                              (linecop_reg_ & 3) != 3) ||
                              (linecop_reg_ >= reg::kLinecopAddr0 && linecop_reg_ <= reg::kLinecopAddr2);
             if (linecop_deferring_ && !now) {
                 linecop_deferred_.emplace_back(linecop_reg_, d);

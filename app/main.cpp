@@ -72,6 +72,8 @@ struct AppState {
     bool debug = false;
     bool want_debug = false;   // set by the menu, applied after it (needs the SDL window)
     int debug_w = 0, debug_h = 0;  // main window size in debugger mode (0 = default)
+    int screen_w = 0, screen_h = 0;  // ... in screen-only mode (0 = fitted to the screen area)
+    int min_w = 0, min_h = 0;        // minimum main window size last set
     int sized_view = -1;       // screen-only mode: screen area the window was last sized for
     FileDialog files;  // system "open file" dialog (one at a time)
     bool focus_screen = true;  // give the Screen window keyboard focus on the first frame
@@ -719,6 +721,26 @@ void update_joysticks(AppState& s) {
 
 // Screen-only mode: sizes the main window for the screen area at the largest integer scale that
 // fits the display (1 hi-res pixel x 2 lines at 1x, as in the Screen window), plus the menu bar.
+// Smallest main window that shows the whole screen area at 1x: 1 hi-res pixel x 2 lines, plus
+// the menu bar.
+void screen_min_size(const AppState& s, int* w, int* h) {
+    const osca::Video& v = s.machine.video();
+    const osca::Video::Area a = s.view == 2 ? v.raw_area() : s.view == 1 ? v.display_area() : v.tv_area();
+    *w = (a.x1 - a.x0) * 2;
+    *h = (a.y1 - a.y0) * 2 + static_cast<int>(std::ceil(ImGui::GetFrameHeight()));
+}
+
+// The main window can't be made smaller than that (SDL also grows it if it is).
+void update_min_size(AppState& s, SDL_Window* window) {
+    int w, h;
+    screen_min_size(s, &w, &h);
+    if (w != s.min_w || h != s.min_h) {
+        s.min_w = w;
+        s.min_h = h;
+        SDL_SetWindowMinimumSize(window, w, h);
+    }
+}
+
 void fit_window_to_screen(AppState& s, SDL_Window* window) {
     s.sized_view = s.view;
     const osca::Video& v = s.machine.video();
@@ -735,14 +757,18 @@ void fit_window_to_screen(AppState& s, SDL_Window* window) {
 }
 
 // Switches between debugger mode and just the screen. The main window keeps a size for each:
-// the debugger's is remembered (and saved), the screen-only one is fitted to the screen area.
+// both are remembered (and saved); the screen-only one is fitted to the screen area the first
+// time and when the screen area (View menu) changes.
 void set_debug(AppState& s, SDL_Window* window, bool on) {
     if (on == s.debug) return;
+    if (on && !(SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED)) {
+        SDL_GetWindowSize(window, &s.screen_w, &s.screen_h);
+    }
     if (!on) {
         if (!(SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED)) {
             SDL_GetWindowSize(window, &s.debug_w, &s.debug_h);
         }
-        s.sized_view = -1;  // fitted on the next frame
+        s.sized_view = -1;  // sized on the next frame
     } else {
         const float ui = ImGui_ImplSDL2_GetContentScaleForDisplay(std::max(0, SDL_GetWindowDisplayIndex(window)));
         SDL_RestoreWindow(window);
@@ -844,6 +870,7 @@ void load_config(AppState& s) {
         else if (key == "rom" && !val.empty()) s.opt.rom_path = val;
         else if (key == "os" && !val.empty()) s.opt.os_path = val;
         else if (key == "debugger") s.opt.debugger = val != "0";
+        else if (key == "screen_window") std::sscanf(val.c_str(), "%dx%d", &s.screen_w, &s.screen_h);
         else if (key == "debug_window") std::sscanf(val.c_str(), "%dx%d", &s.debug_w, &s.debug_h);
         else if (key == "serial_file") std::snprintf(s.serial_file, sizeof(s.serial_file), "%s", val.c_str());
     }
@@ -868,6 +895,7 @@ void save_config(AppState& s) {
     }
     std::fprintf(f, "debugger = %d\n", s.debug ? 1 : 0);
     if (s.debug_w > 0 && s.debug_h > 0) std::fprintf(f, "debug_window = %dx%d\n", s.debug_w, s.debug_h);
+    if (s.screen_w > 0 && s.screen_h > 0) std::fprintf(f, "screen_window = %dx%d\n", s.screen_w, s.screen_h);
     std::fprintf(f, "serial_pty = %d\n", s.serial_pty_on ? 1 : 0);
     std::fprintf(f, "serial_file = %s\n", s.serial_file);
     for (const auto& sym : s.dbg.symbol_files) {
@@ -1225,8 +1253,17 @@ int main(int argc, char** argv) {
         if (s.want_debug != s.debug) {
             set_debug(s, window, s.want_debug);
         }
+        update_min_size(s, window);
         if (!s.debug && s.sized_view != s.view) {
-            fit_window_to_screen(s, window);
+            if (s.sized_view == -1 && s.screen_w > 0 && s.screen_h > 0) {
+                // Starting / switching to screen-only mode: the size it had last time.
+                SDL_RestoreWindow(window);
+                SDL_SetWindowSize(window, std::max(s.screen_w, s.min_w), std::max(s.screen_h, s.min_h));
+                SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+                s.sized_view = s.view;
+            } else {
+                fit_window_to_screen(s, window);
+            }
         }
         draw_screen_window(s, screen);
         if (s.debug) {
@@ -1257,8 +1294,12 @@ int main(int argc, char** argv) {
         SDL_RenderPresent(renderer);
     }
 
-    if (s.debug && !(SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED)) {
-        SDL_GetWindowSize(window, &s.debug_w, &s.debug_h);
+    if (!(SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED)) {
+        if (s.debug) {
+            SDL_GetWindowSize(window, &s.debug_w, &s.debug_h);
+        } else {
+            SDL_GetWindowSize(window, &s.screen_w, &s.screen_h);
+        }
     }
     ImGui_ImplSDLRenderer2_Shutdown();
     ImGui_ImplSDL2_Shutdown();
