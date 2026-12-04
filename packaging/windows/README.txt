@@ -14,6 +14,10 @@ SD card: SD card > Choose image... and pick an SD card image file (FAT16). A rea
 with the V6Z80P software is misc/osca_sd_img.zip in the GitHub repository. Type MOUNT in FLOS
 after changing the card.
 
+Debug > SD card files... shows the files on the card and lets you add files from your PC
+(Add file...), rename, delete and make folders. The emulation pauses while it is open; when
+you close it after changes, the card is re-inserted: type MOUNT in FLOS.
+
 Debugger: Debug > Debugger switches to the debugger (CPU, memory, OSCA hardware panels) and
 back. The next start uses the mode of the last run.
 

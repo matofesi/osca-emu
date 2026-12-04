@@ -76,7 +76,7 @@ pseudo-terminal for PC tools.
 ```sh
 ./build/osca                     # fast-boots FLOS (data/FLOSv614.OSF from a source build)
 ./build/osca --vga               # VGA jumper fitted (60 Hz)
-./build/osca --debug             # start in debugger mode (--no-debugger: just the screen)
+./build/osca --debug             # start in debugger mode (--no-debug: just the screen)
 ./build/osca --os FILE.OSF --rom FILE.bin --paused
 ./build/osca_headless --frames 150 --out screen.ppm   # no window: boot, run, dump screen
 ./build/osca_headless --sd sd.img --type 'dir\n' --frames 600 --out dir.ppm
@@ -90,11 +90,11 @@ pseudo-terminal for PC tools.
     --frames 3000 --shots 1000,2000,3000 --shot-prefix shot_   # several key presses, several screenshots
 ```
 
-The emulator starts with just the screen, the window sized to it the first time (and when
-the screen area changes); after that it opens at the size you left it, never smaller than the
-screen area at 1x. Debug > Debugger switches
+The emulator starts with just the screen: the window is the picture at an integer scale
+(View > Scale: x1, x2, ... as far as the display allows; the first start picks the largest)
+and can't be resized. In debugger mode the Screen panel has room for the whole raster at its own scale (x1 at first). Debug > Debugger switches
 to the debugger (panels, window layout kept in `imgui.ini`) and back; the next start uses the
-mode of the last run, unless `--debug` / `--no-debugger` say otherwise.
+mode of the last run, unless `--debug` / `--no-debug` say otherwise.
 
 In debugger mode, click the Screen window to give it focus: keys then go to the OSCA's PS/2 keyboard (by
 position, US layout). With the focus elsewhere: F5 run/pause, F7 step, F8 step over,
@@ -134,7 +134,14 @@ FLOS sees it as `VOL0:` at boot. Writes go straight to the file. SD card > Choos
 Change image...) picks an image with the system file dialog and inserts it; the Serial menu's
 "..." button picks the file to send the same way.
 
-To change the image while the emulator runs:
+Debug > SD card files... browses the inserted card (FAT16 or FAT32, long file names) and
+changes it: Add file... copies a file from the host into the current folder, plus Rename,
+Delete (folders with everything in them) and New folder. The emulation is paused while the
+window is open; if anything changed, the card is re-inserted when it closes (type `MOUNT` in
+FLOS). Names that don't fit 8.3 get a long name and a `NAME~1.EXT` short name, which is what
+FLOS 6.x shows.
+
+To change the image from outside the emulator while it runs:
 
 1. Eject the card (F10 or SD card menu).
 2. Change the image, e.g. with mtools (`mcopy -i sd.img@@1M file.flx ::/`) or by mounting it:

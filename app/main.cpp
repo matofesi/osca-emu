@@ -8,6 +8,7 @@
 #include <cctype>
 #include <ctime>
 #include <cmath>
+#include <cstring>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -23,12 +24,14 @@
 #include "app/file_dialog.h"
 #include "app/paths.h"
 #include "app/serial_pty.h"
+#include "app/sd_browser.h"
 #include "app/serial_sender.h"
 #include "debug/png.h"
 #include "core/ps2_text.h"
 #include "core/sd_host.h"
 #include "debug/disasm.h"
 #include "imgui.h"
+#include "imgui_internal.h"  // the debugger panels' extent (main window minimum size)
 #include "imgui_impl_sdl2.h"
 #include "imgui_impl_sdlrenderer2.h"
 
@@ -72,9 +75,19 @@ struct AppState {
     bool debug = false;
     bool want_debug = false;   // set by the menu, applied after it (needs the SDL window)
     int debug_w = 0, debug_h = 0;  // main window size in debugger mode (0 = default)
-    int screen_w = 0, screen_h = 0;  // ... in screen-only mode (0 = fitted to the screen area)
-    int min_w = 0, min_h = 0;        // minimum main window size last set
-    int sized_view = -1;       // screen-only mode: screen area the window was last sized for
+    // Switching to debugger mode: the panels appear only once the main window has its debugger
+    // size (ImGui would pull them into the still-small window and the layout would be saved so).
+    int switch_w = 0, switch_h = 0, switch_wait = 0;
+    int min_w = 0, min_h = 0;        // minimum main window size last set (debugger mode)
+    // Screen scale (View > Scale), one per mode: the picture is shown at 1x (1 hi-res pixel x 2
+    // lines), 2x, ... In screen-only mode the window is exactly that size and can't be resized
+    // (0 = the largest that fits, first start); in debugger mode the Screen panel is (0 = 1x).
+    int scale = 0;
+    int debug_scale = 0;
+    int max_scale = 1;          // largest that fits the display (this frame)
+    int eff_scale = 1;          // the one used: scale, at most max_scale (the choice is kept)
+    int sized_view = -1;        // screen-only mode: screen area / scale the window was sized for
+    int sized_scale = 0;
     FileDialog files;  // system "open file" dialog (one at a time)
     bool focus_screen = true;  // give the Screen window keyboard focus on the first frame
 
@@ -119,6 +132,9 @@ struct AppState {
 
     // SD card.
     osca::SdHost sd;
+    SdBrowser browser;               // Debug > SD card files
+    bool browser_was_running = false;
+    std::string add_file_path;       // last file added to the card (the dialog starts there)
     char sd_path_buf[1024] = {};
     std::chrono::steady_clock::time_point next_sd_poll{};
 };
@@ -144,7 +160,7 @@ void usage(const char* argv0) {
                  "  --version    print the version and exit\n"
                  "  --paused     start with emulation paused\n"
                  "  --debug      start in debugger mode (panels, debugger keys)\n"
-                 "  --no-debugger  start with just the screen, the window sized for it (largest integer\n"
+                 "  --no-debug   start with just the screen, the window sized for it (largest integer\n"
                  "               scale). Default: the mode of the last run; Debug menu switches\n"
                  "  --sd IMAGE   insert an SD card image (raw FAT16 image, see tools/mksdimg.sh)\n"
                  "  --sd-ro      ... read-only\n"
@@ -181,7 +197,7 @@ bool parse_args(int argc, char** argv, Options& o) {
         if (a == "--version") { std::printf("OSCA emulator %s\n", OSCA_VERSION); std::exit(0); }
         if (a == "--paused") { o.paused = true; continue; }
         if (a == "--debug") { o.debugger = true; continue; }
-        if (a == "--no-debugger") { o.debugger = false; continue; }
+        if (a == "--no-debug" || a == "--no-debugger") { o.debugger = false; continue; }  // old name kept
         if (a == "--pcb" && next(val)) { o.pcb = std::atoi(val.c_str()); continue; }
         if (a == "--screenshot" && next(o.screenshot)) continue;
         if (a == "--sd" && next(o.sd_path)) continue;
@@ -360,7 +376,43 @@ void sd_eject(AppState& s) {
     s.status = "SD card ejected - the image can now be changed outside the emulator";
 }
 
-enum FileRequest { kPickSdImage = 1, kPickSerialFile = 2 };
+enum FileRequest { kPickSdImage = 1, kPickSerialFile = 2, kPickCardFile = 3 };
+
+// Debug > SD card files: pauses the emulation while the browser is open.
+void open_browser(AppState& s) {
+    osca::SdCard& card = s.machine.sd();
+    if (!card.inserted() || s.browser.is_open()) return;
+    s.browser_was_running = s.running;
+    s.running = false;
+    if (s.mouse_captured) set_mouse_capture(s, false);
+    release_all_keys(s);
+    std::string why;
+    bool ro = card.read_only();
+    if (ro) why = "card inserted read-only";
+    const auto loops = osca::loop_devices_for(card.path());
+    if (!loops.empty()) {
+        ro = true;
+        why = "the image is attached to " + loops[0];
+    }
+    s.browser.open(card.path(), ro, why);
+    s.status = "Paused while browsing the SD card";
+}
+
+// The browser was closed: a changed card is re-inserted (FLOS must MOUNT it), then the
+// emulation goes on as before.
+void close_browser(AppState& s) {
+    if (s.browser.changed()) {
+        sd_eject(s);
+        sd_insert(s);
+        if (s.machine.sd().inserted()) {
+            s.status = "Type MOUNT in FLOS: SD card changed";
+        }
+    } else {
+        s.status = "SD card unchanged";
+    }
+    s.running = s.browser_was_running;
+    s.focus_screen = true;
+}
 
 void pick_sd_image(AppState& s) {
     s.files.open(kPickSdImage, "SD card image", {{"SD card images", "img,ima,bin,raw"}}, paths::absolute(s.sd_path_buf));
@@ -382,6 +434,9 @@ void file_chosen(AppState& s, int id, const std::string& path) {
         }
         std::snprintf(s.sd_path_buf, sizeof(s.sd_path_buf), "%s", path.c_str());
         sd_insert(s);
+    } else if (id == kPickCardFile) {
+        s.add_file_path = path;
+        s.browser.add_host_file(path);
     } else if (id == kPickSerialFile) {
         std::snprintf(s.serial_file, sizeof(s.serial_file), "%s", path.c_str());
         s.status = "Serial file: " + path;
@@ -576,6 +631,16 @@ void draw_menu(AppState& s) {
             ImGui::RadioButton("Raw raster (incl. blanking / sync)", &s.view, 2);
             ImGui::EndMenu();
         }
+        if (ImGui::BeginMenu("Scale")) {
+            for (int k = 1; k <= std::max(3, s.max_scale); ++k) {
+                char label[16];
+                std::snprintf(label, sizeof(label), "x%d", k);
+                if (ImGui::MenuItem(label, nullptr, s.eff_scale == k, k <= s.max_scale)) {
+                    (s.debug ? s.debug_scale : s.scale) = s.eff_scale = k;
+                }
+            }
+            ImGui::EndMenu();
+        }
         if (s.debug && ImGui::MenuItem("Reset layout")) {
             s.reset_layout = true;
         }
@@ -584,6 +649,9 @@ void draw_menu(AppState& s) {
     if (ImGui::BeginMenu("Debug")) {
         if (ImGui::MenuItem("Debugger", nullptr, s.debug)) {
             s.want_debug = !s.debug;
+        }
+        if (ImGui::MenuItem("SD card files...", nullptr, false, s.machine.sd().inserted() && !s.browser.is_open())) {
+            open_browser(s);
         }
         ImGui::BeginDisabled(!s.debug);
         ImGui::Separator();
@@ -726,51 +794,78 @@ void update_joysticks(AppState& s) {
     s.machine.set_joystick(1, b);
 }
 
-// Screen-only mode: sizes the main window for the screen area at the largest integer scale that
-// fits the display (1 hi-res pixel x 2 lines at 1x, as in the Screen window), plus the menu bar.
-// Smallest main window that shows the whole screen area at 1x: 1 hi-res pixel x 2 lines, plus
-// the menu bar.
-void screen_min_size(const AppState& s, int* w, int* h) {
-    const osca::Video& v = s.machine.video();
-    const osca::Video::Area a = s.view == 2 ? v.raw_area() : s.view == 1 ? v.display_area() : v.tv_area();
-    *w = (a.x1 - a.x0) * 2;
-    *h = (a.y1 - a.y0) * 2 + static_cast<int>(std::ceil(ImGui::GetFrameHeight()));
+// Screen area at 1x: 1 hi-res pixel x 2 lines. The debugger's Screen panel always has room
+// for the raw raster (the selected area is drawn inside it), screen-only mode is the area.
+osca::Video::Area screen_area(const osca::Video& v, int view) {
+    return view == 2 ? v.raw_area() : view == 1 ? v.display_area() : v.tv_area();
 }
 
-// The main window can't be made smaller than that (SDL also grows it if it is).
-void update_min_size(AppState& s, SDL_Window* window) {
+void screen_size_1x(const AppState& s, int* w, int* h) {
+    const osca::Video::Area a = screen_area(s.machine.video(), s.debug ? 2 : s.view);
+    *w = (a.x1 - a.x0) * 2;
+    *h = (a.y1 - a.y0) * 2;
+}
+
+int menu_bar_height() { return static_cast<int>(std::ceil(ImGui::GetFrameHeight())); }
+
+// Largest scale whose screen-only window (picture + menu bar) fits the display, leaving room
+// for the window frame and the desktop's panels.
+int largest_scale(const AppState& s, SDL_Window* window) {
     int w, h;
-    screen_min_size(s, &w, &h);
-    if (w != s.min_w || h != s.min_h) {
+    screen_size_1x(s, &w, &h);
+    SDL_Rect usable{0, 0, 1280, 720};
+    SDL_GetDisplayUsableBounds(std::max(0, SDL_GetWindowDisplayIndex(window)), &usable);
+    const float k = std::min(usable.w * 0.95f / w, (usable.h * 0.92f - menu_bar_height()) / h);
+    return std::max(1, static_cast<int>(std::floor(k)));
+}
+
+// Debugger mode: the main window can't be made smaller than the panels' extent plus the
+// layout's margin (the gap a reset layout leaves on the left), so shrinking it never pushes
+// panels around (ImGui would pull them inside, and the layout would be saved so). Not while
+// the mouse button is down (a panel being dragged), and never larger than the display.
+void update_min_size(AppState& s, SDL_Window* window) {
+    if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) return;
+    float right = 0, bottom = 0;
+    for (ImGuiWindow* w : ImGui::GetCurrentContext()->Windows) {
+        const ImGuiWindowFlags skip = ImGuiWindowFlags_ChildWindow | ImGuiWindowFlags_Tooltip | ImGuiWindowFlags_Popup |
+                                      ImGuiWindowFlags_NoSavedSettings;  // menu bar, dialogs, the SD browser
+        if (!w->Active || w->Hidden || w->ParentWindow || (w->Flags & skip) ||
+            std::strncmp(w->Name, "Debug##Default", 14) == 0) {
+            continue;
+        }
+        right = std::max(right, w->Pos.x + w->Size.x);
+        bottom = std::max(bottom, w->Pos.y + w->Size.y);
+    }
+    const float gap = s.dbg.layout.screen.x;
+    SDL_Rect usable{0, 0, 1280, 720};
+    SDL_GetDisplayUsableBounds(std::max(0, SDL_GetWindowDisplayIndex(window)), &usable);
+    const int w = std::min(static_cast<int>(std::ceil(right + gap)), usable.w);
+    const int h = std::min(static_cast<int>(std::ceil(bottom + gap)), usable.h);
+    if (w > 0 && h > 0 && (w != s.min_w || h != s.min_h)) {
         s.min_w = w;
         s.min_h = h;
         SDL_SetWindowMinimumSize(window, w, h);
     }
 }
 
-void fit_window_to_screen(AppState& s, SDL_Window* window) {
+// Screen-only mode: the window is the picture at the chosen scale plus the menu bar, fixed.
+void size_screen_window(AppState& s, SDL_Window* window) {
     s.sized_view = s.view;
-    const osca::Video& v = s.machine.video();
-    const osca::Video::Area a = s.view == 2 ? v.raw_area() : s.view == 1 ? v.display_area() : v.tv_area();
-    const float w = static_cast<float>((a.x1 - a.x0) * 2), h = static_cast<float>((a.y1 - a.y0) * 2);
-    const float bar = ImGui::GetFrameHeight();
-    SDL_Rect usable{0, 0, 1280, 720};
-    SDL_GetDisplayUsableBounds(std::max(0, SDL_GetWindowDisplayIndex(window)), &usable);
-    // Leave room for the window frame.
-    const float scale = std::max(1.0f, std::floor(std::min(usable.w * 0.95f / w, (usable.h * 0.92f - bar) / h)));
+    s.sized_scale = s.eff_scale;
+    int w, h;
+    screen_size_1x(s, &w, &h);
     SDL_RestoreWindow(window);  // un-maximise
-    SDL_SetWindowSize(window, static_cast<int>(w * scale), static_cast<int>(h * scale + bar));
+    SDL_SetWindowResizable(window, SDL_FALSE);
+    SDL_SetWindowMinimumSize(window, 1, 1);
+    s.min_w = s.min_h = 0;
+    SDL_SetWindowSize(window, w * s.eff_scale, h * s.eff_scale + menu_bar_height());
     SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
 }
 
-// Switches between debugger mode and just the screen. The main window keeps a size for each:
-// both are remembered (and saved); the screen-only one is fitted to the screen area the first
-// time and when the screen area (View menu) changes.
+// Switches between debugger mode and just the screen. The debugger's window size is remembered
+// (and saved); the screen-only one follows the screen area and scale.
 void set_debug(AppState& s, SDL_Window* window, bool on) {
     if (on == s.debug) return;
-    if (on && !(SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED)) {
-        SDL_GetWindowSize(window, &s.screen_w, &s.screen_h);
-    }
     if (!on) {
         if (!(SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED)) {
             SDL_GetWindowSize(window, &s.debug_w, &s.debug_h);
@@ -778,13 +873,32 @@ void set_debug(AppState& s, SDL_Window* window, bool on) {
         s.sized_view = -1;  // sized on the next frame
     } else {
         const float ui = ImGui_ImplSDL2_GetContentScaleForDisplay(std::max(0, SDL_GetWindowDisplayIndex(window)));
+        s.switch_w = s.debug_w > 0 ? s.debug_w : static_cast<int>(UiLayout::kMainWidth * ui);
+        s.switch_h = s.debug_h > 0 ? s.debug_h : static_cast<int>(UiLayout::kMainHeight * ui);
+        SDL_SetWindowResizable(window, SDL_TRUE);
         SDL_RestoreWindow(window);
-        SDL_SetWindowSize(window, s.debug_w > 0 ? s.debug_w : static_cast<int>(UiLayout::kMainWidth * ui),
-                          s.debug_h > 0 ? s.debug_h : static_cast<int>(UiLayout::kMainHeight * ui));
+        SDL_SetWindowSize(window, s.switch_w, s.switch_h);
         SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+        s.switch_wait = 60;  // frames; debugger mode starts when the size has arrived (or after ~1 s)
+        return;
     }
-    s.debug = on;
+    s.debug = false;
     s.focus_screen = true;
+}
+
+// Debugger mode was asked for: start it once this frame is drawn at the debugger size.
+void finish_switch(AppState& s) {
+    if (!s.want_debug) {  // switched back meanwhile
+        s.switch_wait = 0;
+        s.sized_view = -1;
+        return;
+    }
+    const ImVec2 d = ImGui::GetIO().DisplaySize;
+    if ((static_cast<int>(d.x) == s.switch_w && static_cast<int>(d.y) == s.switch_h) || --s.switch_wait == 0) {
+        s.switch_wait = 0;
+        s.debug = true;
+        s.focus_screen = true;
+    }
 }
 
 // The Screen window: in debugger mode a panel of the saved layout, otherwise a separate
@@ -813,9 +927,10 @@ void draw_screen_window(AppState& s, SDL_Texture* tex) {
         flags |= ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
                  ImGuiWindowFlags_NoBringToFrontOnFocus;
     } else {
+        // A panel of the layout, sized to the picture at the chosen scale.
         const UiLayout::Rect& r = s.dbg.layout.screen;
         ImGui::SetNextWindowPos(ImVec2(r.x, r.y), s.dbg.layout_cond);
-        ImGui::SetNextWindowSize(ImVec2(r.w, r.h), s.dbg.layout_cond);
+        flags |= ImGuiWindowFlags_NoResize | ImGuiWindowFlags_AlwaysAutoResize;
     }
     const bool open = ImGui::Begin(screen_window_name(s), nullptr, flags);
     if (!s.debug) {
@@ -823,22 +938,38 @@ void draw_screen_window(AppState& s, SDL_Texture* tex) {
     }
     if (open) {
         // Without the debugger the screen is the only window: keys go to the OSCA unless a menu is open.
-        s.screen_focused = !s.debug
+        s.screen_focused = s.browser.is_open() ? false
+                         : !s.debug
                                ? !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)
                                : ImGui::IsWindowFocused();
+        // Integer scale (View > Scale); centred if the window is larger (it is sized to fit).
+        const float scale = static_cast<float>(std::max(1, s.eff_scale));
         const ImVec2 avail = ImGui::GetContentRegionAvail();
-        // Integer scaling only (1 hi-res pixel x 2 lines at 1x, then 2x, 3x, ...), centred in the
-        // window; below 1x the picture is shown at 1x and clipped.
-        const float fit = std::min(avail.x / aspect_w, avail.y / aspect_h);
-        const float scale = std::max(1.0f, std::floor(fit));
         const ImVec2 cur = ImGui::GetCursorPos();
-        ImGui::SetCursorPos(ImVec2(cur.x + std::max(0.0f, std::floor((avail.x - aspect_w * scale) / 2)),
-                                   cur.y + std::max(0.0f, std::floor((avail.y - aspect_h * scale) / 2))));
+        if (!s.debug) {
+            ImGui::SetCursorPos(ImVec2(cur.x + std::max(0.0f, std::floor((avail.x - aspect_w * scale) / 2)),
+                                       cur.y + std::max(0.0f, std::floor((avail.y - aspect_h * scale) / 2))));
+        }
         const float fw = static_cast<float>(osca::Video::kFbWidth);
         const float fh = static_cast<float>(osca::Video::kFbHeight);
         const ImVec2 uv0(((x0 - osca::Video::kFbFirstX) * 2) / fw, y0 / fh);
         const ImVec2 uv1(((x1 - osca::Video::kFbFirstX) * 2) / fw, y1 / fh);
-        ImGui::Image(reinterpret_cast<ImTextureID>(tex), ImVec2(aspect_w * scale, aspect_h * scale), uv0, uv1);
+        if (s.debug) {
+            // Room for the raw raster; the selected area where it lies in it, the rest grey.
+            const osca::Video::Area raw = v.raw_area();
+            const ImVec2 size(static_cast<float>((raw.x1 - raw.x0) * 2) * scale,
+                              static_cast<float>((raw.y1 - raw.y0) * 2) * scale);
+            const ImVec2 p0 = ImGui::GetCursorScreenPos();
+            ImGui::InvisibleButton("##screen", size);
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            dl->AddRectFilled(p0, ImVec2(p0.x + size.x, p0.y + size.y), IM_COL32(52, 52, 58, 255));
+            const ImVec2 q0(p0.x + static_cast<float>((x0 - raw.x0) * 2) * scale,
+                            p0.y + static_cast<float>((y0 - raw.y0) * 2) * scale);
+            dl->AddImage(reinterpret_cast<ImTextureID>(tex), q0,
+                         ImVec2(q0.x + aspect_w * scale, q0.y + aspect_h * scale), uv0, uv1);
+        } else {
+            ImGui::Image(reinterpret_cast<ImTextureID>(tex), ImVec2(aspect_w * scale, aspect_h * scale), uv0, uv1);
+        }
         if (ImGui::IsItemClicked(ImGuiMouseButton_Left) && s.machine.mouse().streaming() && !s.mouse_captured) {
             set_mouse_capture(s, true);
         }
@@ -877,7 +1008,8 @@ void load_config(AppState& s) {
         else if (key == "rom" && !val.empty()) s.opt.rom_path = val;
         else if (key == "os" && !val.empty()) s.opt.os_path = val;
         else if (key == "debugger") s.opt.debugger = val != "0";
-        else if (key == "screen_window") std::sscanf(val.c_str(), "%dx%d", &s.screen_w, &s.screen_h);
+        else if (key == "scale") s.scale = std::clamp(std::atoi(val.c_str()), 0, 16);
+        else if (key == "debug_scale") s.debug_scale = std::clamp(std::atoi(val.c_str()), 0, 16);
         else if (key == "debug_window") std::sscanf(val.c_str(), "%dx%d", &s.debug_w, &s.debug_h);
         else if (key == "serial_file") std::snprintf(s.serial_file, sizeof(s.serial_file), "%s", val.c_str());
     }
@@ -902,7 +1034,8 @@ void save_config(AppState& s) {
     }
     std::fprintf(f, "debugger = %d\n", s.debug ? 1 : 0);
     if (s.debug_w > 0 && s.debug_h > 0) std::fprintf(f, "debug_window = %dx%d\n", s.debug_w, s.debug_h);
-    if (s.screen_w > 0 && s.screen_h > 0) std::fprintf(f, "screen_window = %dx%d\n", s.screen_w, s.screen_h);
+    if (s.scale > 0) std::fprintf(f, "scale = %d\n", s.scale);
+    if (s.debug_scale > 0) std::fprintf(f, "debug_scale = %d\n", s.debug_scale);
     std::fprintf(f, "serial_pty = %d\n", s.serial_pty_on ? 1 : 0);
     std::fprintf(f, "serial_file = %s\n", s.serial_file);
     for (const auto& sym : s.dbg.symbol_files) {
@@ -1088,7 +1221,7 @@ int main(int argc, char** argv) {
                         s.machine.keyboard().key_break(code.brk, code.break_len);
                     }
                 }
-            } else if (ev.type == SDL_KEYDOWN && !ev.key.repeat) {
+            } else if (ev.type == SDL_KEYDOWN && !ev.key.repeat && !s.browser.is_open()) {
                 switch (ev.key.keysym.sym) {
                     case SDLK_F5: s.running = !s.running; break;
                     case SDLK_F7: if (!s.running && s.debug) s.dbg.request_step = true; break;
@@ -1256,25 +1389,32 @@ int main(int argc, char** argv) {
         // Default layout on first use (no imgui.ini entry); View > Reset layout forces it for one frame.
         s.dbg.layout_cond = s.reset_layout ? ImGuiCond_Always : ImGuiCond_FirstUseEver;
         s.reset_layout = false;
+        s.max_scale = largest_scale(s, window);
+        int& mode_scale = s.debug ? s.debug_scale : s.scale;
+        if (mode_scale <= 0) mode_scale = s.debug ? 1 : s.max_scale;  // first use: 1x / as large as fits
+        s.eff_scale = std::min(mode_scale, s.max_scale);
         draw_menu(s);
-        if (s.want_debug != s.debug) {
+        if (s.switch_wait > 0) {
+            finish_switch(s);
+        } else if (s.want_debug != s.debug) {
             set_debug(s, window, s.want_debug);
         }
-        update_min_size(s, window);
-        if (!s.debug && s.sized_view != s.view) {
-            if (s.sized_view == -1 && s.screen_w > 0 && s.screen_h > 0) {
-                // Starting / switching to screen-only mode: the size it had last time.
-                SDL_RestoreWindow(window);
-                SDL_SetWindowSize(window, std::max(s.screen_w, s.min_w), std::max(s.screen_h, s.min_h));
-                SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
-                s.sized_view = s.view;
-            } else {
-                fit_window_to_screen(s, window);
-            }
+        if (!s.debug && s.switch_wait == 0 && (s.sized_view != s.view || s.sized_scale != s.eff_scale)) {
+            size_screen_window(s, window);
         }
         draw_screen_window(s, screen);
+        if (s.browser.is_open()) {
+            s.running = false;  // stays paused while browsing
+            if (s.browser.take_add_request() && !s.files.busy()) {
+                s.files.open(kPickCardFile, "Add a file to the SD card", {}, s.add_file_path);
+            }
+            if (s.browser.draw()) {
+                close_browser(s);
+            }
+        }
         if (s.debug) {
             s.dbg.draw(s.machine, s.running);
+            update_min_size(s, window);
         }
         if (!s.dbg.viewer_pixels.empty()) {  // video memory viewer drew something: show it this frame
             SDL_UpdateTexture(viewer, nullptr, s.dbg.viewer_pixels.data(), DebuggerUi::kViewerW * 4);
@@ -1301,12 +1441,8 @@ int main(int argc, char** argv) {
         SDL_RenderPresent(renderer);
     }
 
-    if (!(SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED)) {
-        if (s.debug) {
-            SDL_GetWindowSize(window, &s.debug_w, &s.debug_h);
-        } else {
-            SDL_GetWindowSize(window, &s.screen_w, &s.screen_h);
-        }
+    if (s.debug && !(SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED)) {
+        SDL_GetWindowSize(window, &s.debug_w, &s.debug_h);
     }
     ImGui_ImplSDLRenderer2_Shutdown();
     ImGui_ImplSDL2_Shutdown();

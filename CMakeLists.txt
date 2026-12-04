@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
-project(osca_emu VERSION 0.2.2 LANGUAGES C CXX)
+project(osca_emu VERSION 0.3.0 LANGUAGES C CXX)
 # Release date of this version (AppStream metainfo, shown by flatpak / software centres).
-set(OSCA_RELEASE_DATE "2026-12-03")
+set(OSCA_RELEASE_DATE "2026-12-04")
 configure_file(packaging/io.github.osca_emu.metainfo.xml.in ${CMAKE_CURRENT_BINARY_DIR}/io.github.osca_emu.metainfo.xml @ONLY)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -43,6 +43,7 @@ add_library(osca_core STATIC
   core/ps2_text.cpp
   core/sd_card.cpp
   core/sd_host.cpp
+  core/fat_image.cpp
   core/serial.cpp
   debug/disasm.cpp
   debug/symbols.cpp
@@ -100,6 +101,7 @@ if(OSCA_BUILD_APP)
     app/paths.cpp
     app/serial_pty.cpp
     app/serial_sender.cpp
+    app/sd_browser.cpp
   )
   if(WIN32)
     target_link_libraries(osca PRIVATE SDL2::SDL2main)  # WinMain -> main; before SDL2 itself
@@ -129,6 +131,7 @@ if(OSCA_BUILD_TESTS)
     tests/test_devices.cpp
     tests/test_ps2.cpp
     tests/test_sd.cpp
+    tests/test_fat.cpp
     tests/test_video.cpp
     tests/test_linedraw.cpp
   tests/test_audio.cpp
