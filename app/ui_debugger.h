@@ -17,7 +17,7 @@ class Machine;
 // the raw raster, at 1x, so every screen area fits without covering anything)
 // with Memory below it, then the CPU and OSCA panels in columns to the right. Nothing overlaps.
 struct UiLayout {
-    static constexpr float kMainWidth = 1760, kMainHeight = 960;
+    static constexpr float kMainWidth = 1820, kMainHeight = 960;
     struct Rect { float x, y, w, h; };
     Rect screen, memory, cpu, osca;
     static UiLayout compute(float ui_scale);

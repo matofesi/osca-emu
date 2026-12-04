@@ -18,6 +18,9 @@
   <launchable type="desktop-id">io.github.osca_emu.desktop</launchable>
   <releases>
     <release version="@PROJECT_VERSION@" date="@OSCA_RELEASE_DATE@">
+      <description><p>Debugger tidy-up: help texts wrap to the panel width, a wider OSCA panel by default (all tabs and 32 palette colours per row fit), memory paging registers and other ports one per line.</p></description>
+    </release>
+    <release version="0.3.0" date="2026-12-04">
       <description><p>SD card file manager (Debug menu: add files from the host, rename, delete, new folder; FAT16 / FAT32 with long file names). View &gt; Scale with a fixed-size window in screen-only mode and a separate scale for the debugger's Screen panel, which always has room for the whole raster. Fixes the debugger layout being disturbed when switching modes or shrinking the window. Command-line options --debug / --no-debug.</p></description>
     </release>
     <release version="0.2.2" date="2026-12-03">

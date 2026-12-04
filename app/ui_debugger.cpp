@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -25,10 +26,12 @@ UiLayout UiLayout::compute(float s) {
     UiLayout l;
     l.screen = {gap, top, screen_w, screen_h};
     l.memory = {gap, top + screen_h + gap, screen_w, bottom - (top + screen_h + gap)};
+    // OSCA: wide enough for all its tabs and a palette row of 32 colours; CPU: the rest.
     const float col_x = gap + screen_w + gap;
-    const float col_w = (right - col_x - gap) / 2;
-    l.cpu = {col_x, top, col_w, bottom - top};
-    l.osca = {col_x + col_w + gap, top, col_w, bottom - top};
+    const float osca_w = 464 * s;
+    const float cpu_w = right - col_x - gap - osca_w;
+    l.cpu = {col_x, top, cpu_w, bottom - top};
+    l.osca = {col_x + cpu_w + gap, top, osca_w, bottom - top};
     return l;
 }
 
@@ -48,6 +51,13 @@ bool parse_hex(const char* s, uint32_t& out) {
     }
     out = static_cast<uint32_t>(v);
     return true;
+}
+
+// A grey hint, wrapped to the panel's width (re-flows when the panel is resized).
+void hint(const char* text) {
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+    ImGui::TextWrapped("%s", text);
+    ImGui::PopStyleColor();
 }
 
 void flag_text(const char* name, bool on) {
@@ -338,8 +348,8 @@ void DebuggerUi::draw_cpu(osca::Machine& m, bool& running) {
                 ImGui::Text("%llu instructions%s", static_cast<unsigned long long>(trace_count),
                             trace_file ? "" : " (limit reached)");
             }
-            ImGui::TextDisabled("One line per instruction, before it runs: clock, raster line, PC, bytes,\n"
-                                "instruction, registers. Emulation slows down while tracing.");
+            hint("One line per instruction, before it runs: clock, raster line, PC, bytes, "
+                 "instruction, registers. Emulation slows down while tracing.");
             ImGui::EndTabItem();
         }
         char sym_label[48];
@@ -375,7 +385,7 @@ void DebuggerUi::draw_disassembly(osca::Machine& m, uint16_t pc, bool running) {
         }
         disasm_addr = a;
     }
-    ImGui::TextDisabled("click: breakpoint   right-click: run to here / more   wheel, PgUp/PgDn, arrows: scroll");
+    hint("click: breakpoint   right-click: run to here / more   wheel, PgUp/PgDn, arrows: scroll");
     const float bar_w = ImGui::GetStyle().ScrollbarSize + 4;
     const ImVec2 avail = ImGui::GetContentRegionAvail();
     const int rows = std::max(1, static_cast<int>((avail.y - 2 * ImGui::GetStyle().WindowPadding.y) /
@@ -532,7 +542,7 @@ void DebuggerUi::draw_breakpoints(osca::Machine& m) {
             break;
         }
     }
-    ImGui::TextDisabled("Memory: Z80 addresses; opcode fetches excluded (operands count). I/O: low byte of the port.");
+    hint("Memory: Z80 addresses; opcode fetches excluded (operands count). I/O: low byte of the port.");
 
     // Events.
     ImGui::SeparatorText("Events");
@@ -548,7 +558,7 @@ void DebuggerUi::draw_breakpoints(osca::Machine& m) {
         raster_input = std::clamp(raster_input, 0, 311);
         if (raster) st.raster_line = raster_input;
     }
-    ImGui::TextDisabled("Raster line = the software line counter (as in the raster IRQ register).");
+    hint("Raster line = the software line counter (as in the raster IRQ register).");
 }
 
 void DebuggerUi::start_trace(osca::Machine& m) {
@@ -597,7 +607,7 @@ void DebuggerUi::draw_symbols() {
     if (ImGui::Button("Load") || enter) {
         add_symbol_file(sym_path);
     }
-    if (!sym_status.empty()) ImGui::TextDisabled("%s", sym_status.c_str());
+    if (!sym_status.empty()) hint(sym_status.c_str());
     for (size_t i = 0; i < symbol_files.size(); ++i) {
         ImGui::PushID(static_cast<int>(i));
         const bool del = ImGui::SmallButton("x");
@@ -848,11 +858,11 @@ void DebuggerUi::draw_memory(osca::Machine& m) {
                 mem_status = std::string("can't read ") + mem_file;
             }
         }
-        ImGui::TextDisabled("Start / length accept $hex, labels or decimal; no length = to the end. "
-                            "Z80 view: edits change the byte the CPU reads there.");
+        hint("Start / length accept $hex, labels or decimal; no length = to the end. "
+             "Z80 view: edits change the byte the CPU reads there.");
     }
     if (!mem_status.empty()) {
-        ImGui::TextDisabled("%s", mem_status.c_str());
+        hint(mem_status.c_str());
     }
 
     const int rows = static_cast<int>(size / 16);
@@ -927,7 +937,7 @@ void DebuggerUi::draw_memory(osca::Machine& m) {
         }
     }
     ImGui::EndChild();
-    ImGui::TextDisabled("double-click a byte to edit (Enter: write and go to the next, Esc: stop)");
+    hint("double-click a byte to edit (Enter: write and go to the next, Esc: stop)");
     ImGui::End();
 }
 
@@ -955,8 +965,10 @@ void DebuggerUi::draw_osca(osca::Machine& m) {
             const uint8_t alt = p.alt_write_page;
             uint32_t hp = ms & 0xF;
             if (hp == 0 && !(alt & 0x20)) hp = 1;
-            ImGui::Text("sys_mem_select   $%02X   sys_alt_write_page $%02X   sys_low_page $%02X", ms, alt,
-                        p.low_page);
+            ImGui::Text("sys_mem_select      $%02X", ms);
+            ImGui::Text("sys_alt_write_page  $%02X", alt);
+            ImGui::Text("sys_low_page        $%02X", p.low_page);
+            ImGui::Spacing();
             ImGui::Text("$0000-$7FFF : sys $%05X", (p.low_page & 0xF) << 15);
             ImGui::Text("$8000-$FFFF : sys $%05X (read)  $%05X (write)", hp << 15,
                         (ms & 0x10) ? (alt & 0xF) << 15 : hp << 15);
@@ -989,10 +1001,14 @@ void DebuggerUi::draw_osca(osca::Machine& m) {
             ImGui::Text("Timer: count $%02X reload $%02X", m.timer_count(), p.timer_reload);
 
             ImGui::SeparatorText("Other ports");
-            ImGui::Text("ps2_joy_control $%02X  hw_settings $%02X", p.ps2_joy_control, p.hw_settings);
-            ImGui::Text("sd_ctrl1 $%02X  sd_ctrl2 $%02X  baud $%02X", p.sd_ctrl1, p.sd_ctrl2, p.baud_rate);
-            ImGui::Text("audio flags $%02X  panning $%02X", m.audio().flags(), m.audio().panning());
-            ImGui::Text("mult result $%04X", m.mult_result());
+            ImGui::Text("ps2_joy_control     $%02X", p.ps2_joy_control);
+            ImGui::Text("hw_settings         $%02X", p.hw_settings);
+            ImGui::Text("sd_ctrl1            $%02X", p.sd_ctrl1);
+            ImGui::Text("sd_ctrl2            $%02X", p.sd_ctrl2);
+            ImGui::Text("baud rate           $%02X", p.baud_rate);
+            ImGui::Text("audio flags         $%02X", m.audio().flags());
+            ImGui::Text("audio panning       $%02X", m.audio().panning());
+            ImGui::Text("mult result         $%04X", m.mult_result());
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Video")) {
@@ -1116,6 +1132,8 @@ void DebuggerUi::draw_osca(osca::Machine& m) {
         if (ImGui::BeginTabItem("Palette")) {
             ImGui::Text("Live palette: %c   Write palette: %c", 'A' + v.live_palette(),
                         'A' + v.write_palette_select());
+            // 32 per row, as large as the panel allows (at least 6 pixels).
+            const float sw = std::max(6.0f, std::floor((ImGui::GetContentRegionAvail().x - 31) / 32));
             for (int pal = 0; pal < 2; ++pal) {
                 ImGui::SeparatorText(pal ? "Palette B" : "Palette A");
                 for (int i = 0; i < 256; ++i) {
@@ -1126,7 +1144,7 @@ void DebuggerUi::draw_osca(osca::Machine& m) {
                     }
                     char id[24];
                     std::snprintf(id, sizeof(id), "%c%02X: $%03X##p%d", 'A' + pal, i, e & 0xFFF, pal * 256 + i);
-                    ImGui::ColorButton(id, col, ImGuiColorEditFlags_NoBorder, ImVec2(12, 12));
+                    ImGui::ColorButton(id, col, ImGuiColorEditFlags_NoBorder, ImVec2(sw, sw));
                 }
             }
             ImGui::EndTabItem();
