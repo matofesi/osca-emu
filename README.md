@@ -10,6 +10,14 @@ free for non-profit, non-commercial use (`data/README.md`). Third-party code: `t
 
 V6Z80P documentation, FLOS sources and software: https://v6z80p.darkbyte.sk
 
+## Writing software for OSCA
+
+[`docs/OSCA_DEVELOPER_GUIDE.md`](docs/OSCA_DEVELOPER_GUIDE.md) is a self-contained reference for
+writing programs for OSCA and FLOS: hardware (memory, ports, video, sprites, LineCop, blitter, line
+draw, audio, interrupts, peripherals), FLOS (commands, program conventions, every kernal call),
+pitfalls, and how to build, run and test programs in this emulator. Working examples with an
+include file of all equates are in [`docs/examples/`](docs/examples/).
+
 ## Building (Linux)
 
 Requirements: a C++17 compiler, CMake ≥ 3.20, Ninja (optional), SDL2 and D-Bus (libdbus-1) development files.
