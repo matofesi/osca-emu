@@ -18,6 +18,9 @@
   <launchable type="desktop-id">io.github.osca_emu.desktop</launchable>
   <releases>
     <release version="@PROJECT_VERSION@" date="@OSCA_RELEASE_DATE@">
+      <description><p>LineCop timing as measured on real hardware (OSCA on Tang): limited work per line, waits for the current line, palette swaps and the vreg_vidctrl bits. Warnings for LineCop lists that go wrong on real hardware. View &gt; Colours: optional stronger colours on the display. The bitmap offset reset also restarts tilemaps.</p></description>
+    </release>
+    <release version="0.3.1" date="2026-12-04">
       <description><p>Debugger tidy-up: help texts wrap to the panel width, a wider OSCA panel by default (all tabs and 32 palette colours per row fit), memory paging registers and other ports one per line.</p></description>
     </release>
     <release version="0.3.0" date="2026-12-04">
