@@ -14,6 +14,7 @@ case "$(flatpak --default-arch)" in
 esac
 bundle="osca_emu-${version}_${arch}.flatpak"
 
-flatpak run org.flatpak.Builder --user --install --force-clean build-flatpak packaging/io.github.osca_emu.yml
+# --filesystem: the project may be on a disk that Flatpaks don't see (/var/...)
+flatpak run --filesystem="$PWD" --cwd="$PWD" org.flatpak.Builder --user --install --force-clean build-flatpak packaging/io.github.osca_emu.yml
 flatpak build-bundle ~/.local/share/flatpak/repo "$bundle" io.github.osca_emu
 echo "$bundle"
