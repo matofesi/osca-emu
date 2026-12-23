@@ -405,8 +405,8 @@ Full list: §17.
 - Pixels: 8 MHz in TV mode (about 368 visible per line); the horizontal counter runs 0-511 and the
   TV shows roughly 96-496.
 - Each line is built into a buffer during one line and shown during the next. Palette writes show
-  at once (on the line being output); changes to `vreg_vidctrl` bits 0 / 5 / 7, the live palette
-  selection and the window's right edge take effect from the next line.
+  at once (on the line being output), and so does the wide left border (`$201` bit 1); changes to
+  `vreg_vidctrl` bits 0 / 5 / 7, the live palette selection and the window's right edge take effect from the next line.
 - Each line starts with the audio DMA (~20 clocks, CPU stopped), then the LineCop (CPU stopped while
   it runs), then the CPU. The display fetch has its own bus: the CPU only waits if it touches video
   or sprite RAM while the hardware reads it. Dual-playfield tilemaps are the most demanding.
@@ -488,7 +488,7 @@ bit 5 chooses the set.
 | Byte | Meaning |
 |---|---|
 | +0, +1, +2 | VRAM address bits 7:0, 15:8, 18:16 |
-| +3 of an even plane (`$243` = `bitplane_reset`) | write: reset the internal offset counter (from the next line) |
+| +3 of an even plane (`$243` = `bitplane_reset`) | write: reset the internal offset counter (from the next line); **[measured]** a tilemap also starts again with its first line (plus Y scroll) |
 | +3 of an odd plane (`$247` = `bitplane_modulo`) | modulo: **words** to skip at the end of each line (0-192); `$FF` = reset the offset every line (repeat one line) |
 
 There is one offset counter shared by all planes; it starts at 0 each frame and advances each line
@@ -614,9 +614,24 @@ Start / stop:
 - End every program with `$C1FF`. Never wait for line 0 (the counter stays at 0 for several lines:
   multiple false matches).
 - If a line's LineCop work doesn't finish within the line, it stops until the next frame.
+  **[measured]** 320 writes on one line fit, 340 don't (1024 clocks less the audio DMA).
+- **[measured]** Never wait for the line the LineCop is already on: that wait has missed its line and
+  lasts until the next frame. After a write with bit 13 the next line is the current one, too.
 - It writes hardware registers only, never system RAM (port `$0B` bit 7 doesn't matter to it).
 - **[measured]** With the same "wait L": a palette write shows on screen from one line earlier than
-  a bitplane location write, which shows one line earlier than a `vreg_vidctrl` write.
+  a bitplane location write, which shows one line earlier than a video mode change. In full, in
+  picture lines (a window that starts at line 40 has its first picture line at 40):
+
+  | Written after "wait L" | shows from line |
+  |---|---|
+  | palette entries, hi-res (`$20C` bit 3), wide left border (`$201` bit 1) | L - 2 |
+  | bitplane locations, `$201` bits 3 (pixel expand), 4 (definition swap), 6 (playfield B buffer), palette selection (`$20F`) | L - 1 |
+  | `$201` bits 0, 5, 7 (mode, set / buffer, chunky / dual) and 2 (video off), offset reset (`$243`), fine scroll (`$200`) | L |
+
+  So a clean change of mode in the middle of the picture needs a few lines with video off.
+- **[measured]** Change the wide left border at least one line before the first line that has to be
+  right: on the hardware (not in the emulator), a change while that line is being fetched shifted
+  a chunky picture by 16 pixels.
 - Under FLOS, the program can sit in `$5000-$7FFF` (system RAM = Z80 address, low page 0).
 
 Example: [`docs/examples/linecop.asm`](examples/linecop.asm).
@@ -1218,7 +1233,7 @@ Typical load in parts:
 - **Interrupt handlers must clear every flag they enable**; switch your sources off before giving
   the vector back to FLOS (its handler only clears keyboard / mouse) - otherwise a hang in FLOS's
   handler.
-- **Raster IRQ and LineCop wait: never line 0.**
+- **Raster IRQ and LineCop wait: never line 0.** And no LineCop wait for the line it is already on.
 - **Audio addresses are word addresses** (address / 2), lengths in words, samples signed.
 - **Blitter / line draw busy** (status bit 4) before reprogramming.
 - **Line draw**: write reg3 / reg7 last as a word; length excludes the end point; bit 13 = down.

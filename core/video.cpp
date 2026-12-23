@@ -34,6 +34,9 @@ void Video::reset() {
     modulo_ = 0;
     bpl_offset_ = 0;
     bpl_offset_reset_pending_ = false;
+    shown_pal_ = tile_restart_line_ = 0;
+    line_left_.fill(0);
+    out_left_.fill(0);
 }
 
 bool Video::tick() {
@@ -41,6 +44,9 @@ bool Video::tick() {
         return false;
     }
     hclock_ = 0;
+    // A new live palette counts from the next line. The LineCop runs after this, so its
+    // palette swap shows one line later than its colour writes (seen on the Tang).
+    shown_pal_ = live_pal_;
     if (++line_ >= lines_per_frame()) {
         line_ = 0;
         ++frame_count_;
@@ -55,9 +61,11 @@ bool Video::tick() {
 void Video::start_line() {
     if (line_ == 0) {
         bpl_offset_ = 0;  // bitmap fetch restarts at the top of each frame
+        tile_restart_line_ = 0;
     }
     if (bpl_offset_reset_pending_) {
         bpl_offset_ = 0;
+        tile_restart_line_ = line_;  // the tilemap starts again at its first line, too (Tang)
         bpl_offset_reset_pending_ = false;
     }
     // The hardware counter stays at 0 from the end of the frame through vertical sync, so
@@ -72,6 +80,7 @@ void Video::start_line() {
 void Video::finish_line_start() {
     output_line(line_);
     std::swap(line_index_, out_index_);
+    std::swap(line_left_, out_left_);
 }
 
 void Video::build_line(int line) {
@@ -80,6 +89,7 @@ void Video::build_line(int line) {
     const int x1 = std::min(window_x1(), 512);
 
     std::fill(line_index_.begin(), line_index_.end(), 0);
+    line_left_.fill(0);
     sprites_last_line_ = 0;
     vram_fetch_clocks_ = 0;
     spr_fetch_clocks_ = 0;
@@ -89,9 +99,6 @@ void Video::build_line(int line) {
             render_tiles(line, x0, x1);
         } else {
             render_bitmap(x0, x1);
-        }
-        if (vidctrl_ & 0x02) {  // wide left border: mask the first 16 pixels
-            std::fill(line_index_.begin() + x0, line_index_.begin() + std::min(x0 + 16, x1), 0);
         }
         if (vidctrl_ & 0x04) {  // video inhibit: colour 0 replaces all non-sprite video
             std::fill(line_index_.begin() + x0, line_index_.begin() + x1, 0);
@@ -109,7 +116,14 @@ void Video::output_line(int line) {
     if (line >= kFbHeight) {
         return;
     }
-    const auto& pal = palette_[live_pal_];
+    const auto& pal = palette_[shown_pal_];
+    if (vidctrl_ & 0x02) {  // wide left border: mask the first 16 pixels, except for sprites
+        const int x0 = window_x0();
+        const int x1 = std::min(x0 + 16, window_x1());
+        for (int x = x0; x < x1; ++x) {
+            out_index_[x] = out_left_[x - x0];
+        }
+    }
     const bool hires = (ext_vidctrl_ & 0x08) && !vga_jumper_;
     uint32_t* row = &back_[static_cast<size_t>(fb_row(line)) * kFbWidth];
     for (int x = kFbFirstX; x < 512; ++x) {
@@ -187,7 +201,8 @@ void Video::render_playfield(int pf, int line, int x0, int x1, uint8_t* out) {
     const bool small = extended && (vidctrl_ & 0x08);  // 8x8 tiles
     const int buf = pf == 0 ? (vidctrl_ >> 5) & 1 : (vidctrl_ >> 6) & 1;
     const int xs = pf == 0 ? (xhws_ & 0xF) : (xhws_ >> 4);
-    const int my = (line - window_y0() + yscroll_[pf]) & 0xFF;  // map is 256 lines tall
+    const int first = std::max(window_y0(), tile_restart_line_);
+    const int my = (line - first + yscroll_[pf]) & 0xFF;  // map is 256 lines tall
     const auto& vram = mem_.vram;
     constexpr uint32_t kMask = kVideoRamSize - 1;
 
@@ -325,19 +340,21 @@ void Video::render_sprites(int line, int x0, int x1) {
 
     const bool interleave = sprctrl_ & 0x02;
     const bool fix_low = sprctrl_ & 0x40;
+    auto put = [&](uint8_t c, uint8_t& pixel) {
+        if (interleave && ((priority_[pixel >> 4] >> (c >> 7)) & 1)) {
+            return;  // this background colour group is in front of the sprite
+        }
+        pixel = fix_low ? (c & 0x7F) : c;
+    };
     for (int x = x0; x < x1; ++x) {
         const uint8_t c = spr_line_[x];
         if (!c) {
             continue;
         }
-        if (interleave) {
-            const uint8_t bg = line_index_[x];
-            const int level = c >> 7;
-            if ((priority_[bg >> 4] >> level) & 1) {
-                continue;  // this background colour group is in front of the sprite
-            }
+        put(c, line_index_[x]);
+        if (x < x0 + 16) {
+            put(c, line_left_[x - x0]);
         }
-        line_index_[x] = fix_low ? (c & 0x7F) : c;
     }
 }
 

@@ -67,6 +67,11 @@ reference - is not part of this repository; the originals are at https://v6z80p.
     before the line build; location registers ($240-$27F) and its own address ($20D-$20F) are written at
     once, other writes after the build. Only picshow and selectro (pointer changes) render differently, by one
     line at their joins.
+  - More LineCop timing, measured on the Tang with the user's test programs (2026-12-23): a line has time for
+    1024 - 20 clocks of LineCop work, then it stops until the next frame; a wait for the current line
+    lasts until the next frame; a palette swap shows one line after a colour write; vreg_vidctrl bit 1
+    acts when a line is output, bits 3 / 4 / 6 like the location registers, the rest as before; the
+    offset reset ($243) also restarts the tilemap. The demos and games on the SD card look the same as before.
   - Raster: framebuffer rows are hardware lines; the counter software sees starts at hardware line 21
     (video_sync_gen7 adjusted_linecount), vertical sync is hardware lines 0-7, VRT (status bit 0) is
     hardware line 311 = counter 290 (was 311: 21 lines less vertical blank than the real board).

@@ -256,8 +256,9 @@ void Machine::tick_devices() {
         // the hardware (tests/hw/lctiming.asm, Tang Nano OSCA): "wait L" changes the palette from
         // line L-1 and vreg_vidctrl (bitmap set A/B) from line L+1, but a bitplane location
         // register write already reaches the line being fetched (from line L). So the LineCop
-        // runs before the line is built, with only the location registers (and its own address)
-        // written at once; its other writes are applied after the build.
+        // runs before the line is built, with only the location registers, the fast bits of
+        // vreg_vidctrl (and its own address) written at once; its other writes are applied after
+        // the build, before the line built last time is shown (colours, wide left border).
         linecop_deferring_ = true;
         run_linecop((video_.line() + 1) % video_.lines_per_frame());
         linecop_deferring_ = false;
@@ -358,6 +359,10 @@ void Machine::linecop_write(uint16_t reg, uint8_t value) {
     }
 }
 
+namespace {
+constexpr int kLinecopNever = 0x1FF;  // a line that is never reached
+}  // namespace
+
 void Machine::run_linecop(int line) {
     if (!(linecop_addr_[0] & 1)) {
         return;
@@ -372,17 +377,30 @@ void Machine::run_linecop(int line) {
         }
         linecop_waiting_ = false;
     }
-    for (int n = 0; n < 512; ++n) {  // a line has time for a few hundred instructions
+    // Out of time at the end of the line: it stops until the next frame. Measured on the Tang:
+    // 972 clocks on a line still fit, 1032 don't.
+    const uint32_t budget = static_cast<uint32_t>(video_.clocks_per_line()) - kAudioDmaClocks;
+    uint32_t used = 0;
+    for (;;) {
         const uint16_t w = static_cast<uint16_t>(mem.sys[linecop_pc_ & (kSysRamSize - 1)] |
                                                  mem.sys[(linecop_pc_ + 1) & (kSysRamSize - 1)] << 8);
         linecop_pc_ = (linecop_pc_ + 2) & (kSysRamSize - 1);
         // DMA: wait / select take 2 clocks, writes 3, all taken from the CPU.
         const uint32_t cost = (w & 0x8000) ? 2 : 3;
+        used += cost;
+        if (used > budget) {
+            linecop_wait_line_ = kLinecopNever;
+            linecop_waiting_ = true;
+            return;
+        }
         cpu_stall_ += cost;
         stall_total_ += cost;
         if ((w & 0xC000) == 0xC000) {  // wait
+            // A wait for the line it is already on has missed it, and lasts until the next frame
+            // (measured on the Tang). Line 0 is different: the hardware's counter stays at 0
+            // for many lines, so there is always another one.
             linecop_wait_line_ = w & 0x1FF;
-            if (linecop_wait_line_ != line) {
+            if (line != 0 || linecop_wait_line_ != 0) {
                 linecop_waiting_ = true;
                 return;
             }
@@ -396,6 +414,9 @@ void Machine::run_linecop(int line) {
             const bool now = (linecop_reg_ >= reg::kBitplaneFirst && linecop_reg_ <= reg::kBitplaneLast &&
                               (linecop_reg_ & 3) != 3) ||
                              (linecop_reg_ >= reg::kLinecopAddr0 && linecop_reg_ <= reg::kLinecopAddr2);
+            if (linecop_deferring_ && linecop_reg_ == reg::kVidCtrl) {
+                video_.write_vidctrl_fetch_bits(d);  // from this line; the others later
+            }
             if (linecop_deferring_ && !now) {
                 linecop_deferred_.emplace_back(linecop_reg_, d);
             } else {

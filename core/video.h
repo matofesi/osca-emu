@@ -73,6 +73,10 @@ public:
     // CPU / LineCop writes to $000-$1FF (palette) and video registers.
     void write_palette(uint16_t addr, uint8_t value);
     void write_reg(uint16_t addr, uint8_t value);  // $200-$207, $20C, $20F (palette ctrl), $240-$28F
+    // LineCop write to vreg_vidctrl, the bits that already count for the line being fetched: pixel
+    // expand / tile size (3), definition swap / tile set (4), playfield B buffer / flood (6).
+    // The manual lists only bits 0, 5 and 7 as synchronized to the next line; seen on the Tang.
+    void write_vidctrl_fetch_bits(uint8_t value) { vidctrl_ = static_cast<uint8_t>((vidctrl_ & ~0x58) | (value & 0x58)); }
     void write_sprite_reg(uint16_t addr, uint8_t value) { sprite_regs_[addr & 0x1FF] = value; }
 
     // Status register ($700 / port $07), without the blitter busy bit.
@@ -202,12 +206,19 @@ private:
     uint8_t modulo_ = 0;
     uint32_t bpl_offset_ = 0;
     bool bpl_offset_reset_pending_ = false;
+    // Not in the save states: they are set again within a line / a frame.
+    int shown_pal_ = 0;             // live_pal_ at the start of the line
+    int tile_restart_line_ = 0;     // tilemap: line of the last offset reset in this frame, or 0
 
     // Output
     std::vector<uint32_t> back_;
     std::vector<uint32_t> front_;
     std::array<uint8_t, 512> line_index_{};  // line being built (low-res colour indices)
     std::array<uint8_t, 512> out_index_{};   // line built during the previous line, output now
+    // The first 16 window pixels of both lines as they are with the wide left border: the
+    // border is applied when a line is output, not when it is built.
+    std::array<uint8_t, 16> line_left_{};
+    std::array<uint8_t, 16> out_left_{};
     std::array<uint8_t, 512> pf_b_{};        // playfield B (dual playfield)
     std::array<uint8_t, 512> spr_line_{};    // sprite colour indices (0 = none)
 };

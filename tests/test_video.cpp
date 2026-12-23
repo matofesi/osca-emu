@@ -181,3 +181,153 @@ TEST(linecop_palette_split) {
     CHECK_EQ(at(99), Video::rgb12_to_argb(0x00F));
     CHECK_EQ(at(250), Video::rgb12_to_argb(0x00F));
 }
+
+namespace {
+
+// LineCop list at system RAM $70000, enabled; runs until a complete frame was drawn with it.
+void run_list(Machine& m, const std::vector<uint16_t>& list) {
+    size_t a = 0x70000;
+    for (uint16_t w : list) {
+        m.mem.sys[a++] = static_cast<uint8_t>(w);
+        m.mem.sys[a++] = static_cast<uint8_t>(w >> 8);
+    }
+    m.bus_write(0x20F, 0x87);
+    m.bus_write(0x20E, 0x00);
+    m.bus_write(0x20D, 0x01);
+    for (int i = 0; i < 3; ++i) frame(m);
+}
+constexpr uint16_t wait_line(int line) { return static_cast<uint16_t>(0xC000 | line); }
+constexpr uint16_t select(int reg) { return static_cast<uint16_t>(0x8000 | reg); }
+constexpr uint16_t kEnd = 0xC1FF;
+
+// Colour at low-res x of the picture row for a line of the software line counter.
+uint32_t at_line(const Machine& m, int line, int x = 300) {
+    return m.video().frame()[m.video().fb_row(line) * Video::kFbWidth + (x - Video::kFbFirstX) * 2];
+}
+uint32_t rgb(int c) { return Video::rgb12_to_argb(static_cast<uint16_t>(c)); }
+
+}  // namespace
+
+TEST(linecop_line_time_limit) {
+    // Measured on the Tang (prbcop): 320 writes on a line fit, 340 don't, and then the list
+    // stops until the next frame.
+    for (int writes : {320, 340}) {
+        Machine m;
+        setup(m);
+        std::vector<uint16_t> list = {wait_line(10), select(0), 0x000, wait_line(100), select(0)};
+        for (int i = 0; i < writes; ++i) list.push_back(0x005);
+        list.insert(list.end(), {wait_line(150), select(0), 0x00A, kEnd});
+        run_list(m, list);
+        CHECK_EQ(at_line(m, 120), rgb(0x005));
+        CHECK_EQ(at_line(m, 200), rgb(writes == 320 ? 0x00A : 0x005));
+        CHECK_EQ(at_line(m, 50), rgb(0x000));  // it does start again in the next frame
+    }
+}
+
+TEST(linecop_second_wait_for_same_line_misses) {
+    for (int second : {100, 101}) {
+        Machine m;
+        setup(m);
+        run_list(m, {wait_line(10), select(0), 0x000, wait_line(100), select(0), 0x005,
+                     wait_line(second), select(0), 0x00A, kEnd});
+        CHECK_EQ(at_line(m, 99), rgb(0x005));
+        CHECK_EQ(at_line(m, 200), rgb(second == 100 ? 0x005 : 0x00A));
+    }
+}
+
+TEST(linecop_palette_swap_one_line_after_colours) {
+    Machine m;
+    setup(m);
+    m.bus_write(0x20F, 0x03);  // write to palette 1
+    m.bus_write(0x000, 0x0A);
+    m.bus_write(0x001, 0x00);
+    m.bus_write(0x20F, 0x00);
+    run_list(m, {wait_line(10), select(0x20F), 0x00, wait_line(100), select(0x20F), 0x01, kEnd});
+    CHECK_EQ(at_line(m, 99), rgb(0x000));
+    CHECK_EQ(at_line(m, 100), rgb(0x00A));
+}
+
+// The bits of vreg_vidctrl act at three different times after "wait 100" (copsplit, prbtile):
+// the row shown for line L is built in line L - 1.
+TEST(linecop_vidctrl_bits_timing) {
+    Machine m;
+    setup(m);
+    // Chunky, one line of 320 bytes repeated (offset reset on every line isn't needed: all of
+    // VRAM has the same pattern, 1 2 3 4 ... by column modulo 16).
+    for (size_t i = 0; i < 0x20000; ++i) m.mem.vram[i] = static_cast<uint8_t>(1 + (i & 15));
+    m.bus_write(0x203, 0x01);  // expand: 2 pixels per byte
+    m.bus_write(0x201, 0x82);  // chunky, wide left border
+    const int x = 128 + 1;     // second window pixel, inside the border
+    // border off, expand on
+    run_list(m, {wait_line(10), select(0x201), 0x82, wait_line(100), select(0x201), 0x88, kEnd});
+    CHECK_EQ(at_line(m, 98, x), rgb(0));
+    CHECK_EQ(at_line(m, 99, x), rgb(2));   // border: with the colours
+    CHECK_EQ(at_line(m, 100, x), rgb(1));  // expand: with the bitmap addresses
+    // chunky -> planar (all planes 0 here) and inhibit: one line later still
+    m.bus_write(0x20D, 0x00);
+    for (int off : {0x00, 0x84}) {
+        Machine n;
+        setup(n);
+        for (size_t i = 0; i < 0x20000; ++i) n.mem.vram[i] = 5;
+        for (uint16_t r = 0x240; r < 0x250; ++r) n.bus_write(r, 0);
+        n.bus_write(0x203, 0x00);
+        run_list(n, {wait_line(10), select(0x201), 0x80, wait_line(100), select(0x201), static_cast<uint16_t>(off), kEnd});
+        CHECK_EQ(at_line(n, 100, 300), rgb(5));
+        CHECK(at_line(n, 101, 300) != rgb(5));
+    }
+}
+
+TEST(sprite_shows_over_wide_left_border) {
+    Machine m;
+    setup(m);
+    for (size_t i = 0; i < 0x20000; ++i) m.mem.vram[i] = 5;
+    for (size_t i = 0; i < 256; ++i) m.mem.spr[i] = 9;
+    m.bus_write(0x201, 0x82);
+    m.bus_write(0x400, 127); m.bus_write(0x401, 0x10); m.bus_write(0x402, 41); m.bus_write(0x403, 0);
+    m.bus_write(0x207, 0x01);
+    frame(m);
+    frame(m);
+    CHECK_EQ(shown(m, 4, 4), 9);
+    CHECK_EQ(shown(m, 4, 60), 0);
+    CHECK_EQ(shown(m, 16, 60), 5);
+}
+
+TEST(linecop_offset_reset_restarts_tilemap) {
+    Machine m;
+    setup(m);
+    m.mem.vram[0x000] = 9;                                      // first tile
+    m.mem.vram[0x020] = 9;                                      // and the one below
+    for (int r = 0; r < 16; ++r) {
+        for (int c = 0; c < 16; ++c) m.mem.vram[9 * 256 + r * 16 + c] = static_cast<uint8_t>(0x10 + r);
+    }
+    m.bus_write(0x201, 0x01);
+    run_list(m, {wait_line(60), select(0x243), 0x00, kEnd});  // window line 20: not a tile start
+    CHECK_EQ(shown(m, 3, 0), 0x10);
+    CHECK_EQ(shown(m, 3, 19), 0x13);
+    CHECK_EQ(shown(m, 3, 20), 0x10);
+    CHECK_EQ(shown(m, 3, 21), 0x11);
+    CHECK_EQ(shown(m, 3, 25), 0x15);
+}
+
+TEST(linecop_tile_buffer_and_definition_swap_timing) {
+    // prbtile on the Tang: both count from the line built during "wait L", before the mode bits.
+    for (int bits : {0x10, 0x40}) {
+        Machine m;
+        setup(m);
+        m.bus_write(0x20C, 0x01);  // extended tiles, 16 x 16
+        for (size_t i = 0; i < 256; ++i) {
+            m.mem.vram[0x00100 + i] = 5;  // tile 1
+            m.mem.vram[0x40100 + i] = 6;  // the same with the definition swap
+            m.mem.vram[0x00200 + i] = 7;  // tile 2
+        }
+        for (size_t i = 0; i < 0x200; ++i) {
+            m.mem.vram[0x70000 + i] = 1;  // playfield A
+            m.mem.vram[0x70400 + i] = 1;  // playfield B, buffer 0
+            m.mem.vram[0x70600 + i] = 2;  // playfield B, buffer 1
+        }
+        run_list(m, {wait_line(10), select(0x201), 0x81, wait_line(100), select(0x201),
+                     static_cast<uint16_t>(0x81 | bits), kEnd});
+        CHECK_EQ(at_line(m, 99), rgb(5));
+        CHECK_EQ(at_line(m, 100), rgb(bits == 0x10 ? 6 : 7));
+    }
+}
