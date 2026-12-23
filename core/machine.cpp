@@ -56,6 +56,7 @@ void Machine::reset() {
     linecop_reg_ = 0;
     linecop_wait_line_ = 0;
     linecop_waiting_ = false;
+    linecop_warnings_.clear();
 
     pins_ = z80_init(&cpu_);
     // The chips Z80 core needs one tick after init before it reaches its first
@@ -361,7 +362,37 @@ void Machine::linecop_write(uint16_t reg, uint8_t value) {
 
 namespace {
 constexpr int kLinecopNever = 0x1FF;  // a line that is never reached
+constexpr size_t kMaxLinecopWarnings = 32;
 }  // namespace
+
+std::string Machine::LinecopWarning::text() const {
+    char s[200];
+    switch (kind) {
+        case Kind::OutOfTime:
+            std::snprintf(s, sizeof(s), "LineCop $%05X: too much work on line %d, stops until the next frame", addr, line);
+            break;
+        case Kind::WaitCurrentLine:
+            std::snprintf(s, sizeof(s), "LineCop $%05X: waits for line %d while on it, stops until the next frame", addr, line);
+            break;
+        case Kind::WaitLine0:
+            std::snprintf(s, sizeof(s), "LineCop $%05X: waits for line 0, which matches on several lines", addr);
+            break;
+    }
+    return s;
+}
+
+void Machine::linecop_warn(LinecopWarning::Kind kind, uint32_t addr, int line) {
+    addr &= kSysRamSize - 1;
+    for (auto& w : linecop_warnings_) {
+        if (w.kind == kind && w.addr == addr) {
+            ++w.count;
+            return;
+        }
+    }
+    if (linecop_warnings_.size() < kMaxLinecopWarnings) {
+        linecop_warnings_.push_back({kind, addr, line, video_.frame_count(), 1});
+    }
+}
 
 void Machine::run_linecop(int line) {
     if (!(linecop_addr_[0] & 1)) {
@@ -389,6 +420,7 @@ void Machine::run_linecop(int line) {
         const uint32_t cost = (w & 0x8000) ? 2 : 3;
         used += cost;
         if (used > budget) {
+            linecop_warn(LinecopWarning::Kind::OutOfTime, linecop_pc_ - 2, line);
             linecop_wait_line_ = kLinecopNever;
             linecop_waiting_ = true;
             return;
@@ -400,6 +432,11 @@ void Machine::run_linecop(int line) {
             // (measured on the Tang). Line 0 is different: the hardware's counter stays at 0
             // for many lines, so there is always another one.
             linecop_wait_line_ = w & 0x1FF;
+            if (linecop_wait_line_ == 0) {
+                linecop_warn(LinecopWarning::Kind::WaitLine0, linecop_pc_ - 2, line);
+            } else if (linecop_wait_line_ == line) {
+                linecop_warn(LinecopWarning::Kind::WaitCurrentLine, linecop_pc_ - 2, line);
+            }
             if (line != 0 || linecop_wait_line_ != 0) {
                 linecop_waiting_ = true;
                 return;

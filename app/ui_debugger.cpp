@@ -1106,6 +1106,17 @@ void DebuggerUi::draw_osca(osca::Machine& m) {
                         m.linecop_start(), m.linecop_pc());
             ImGui::Text("register $%03X  %s line %d", m.linecop_register(),
                         m.linecop_waiting() ? "waiting for" : "last wait", m.linecop_wait_line());
+            const auto& warnings = m.linecop_warnings();
+            const ImVec4 warn_colour(1.0f, 0.55f, 0.35f, 1.0f);
+            if (!warnings.empty()) {
+                ImGui::SeparatorText("Goes wrong on real hardware");
+                for (const auto& w : warnings) {
+                    ImGui::PushStyleColor(ImGuiCol_Text, warn_colour);
+                    ImGui::TextWrapped("%s (%llu x)", w.text().c_str(), static_cast<unsigned long long>(w.count));
+                    ImGui::PopStyleColor();
+                }
+                if (ImGui::SmallButton("Clear warnings")) m.clear_linecop_warnings();
+            }
             ImGui::Separator();
             if (ImGui::BeginChild("lclist")) {
                 uint32_t a = m.linecop_start();
@@ -1121,7 +1132,10 @@ void DebuggerUi::draw_osca(osca::Machine& m) {
                                       (w & 0x2000) ? " +wait" : "", (w & 0x1000) ? " restart" : "");
                     }
                     const bool cur = (a & 0x7FFFF) == m.linecop_pc();
-                    ImGui::TextColored(cur ? ImVec4(1, 1, 0.3f, 1) : ImGui::GetStyleColorVec4(ImGuiCol_Text),
+                    const bool warned = std::any_of(warnings.begin(), warnings.end(),
+                                                    [&](const auto& x) { return x.addr == (a & 0x7FFFF); });
+                    ImGui::TextColored(cur ? ImVec4(1, 1, 0.3f, 1) : warned ? warn_colour
+                                                                            : ImGui::GetStyleColorVec4(ImGuiCol_Text),
                                        "%s%05X  %04X  %s", cur ? ">" : " ", a & 0x7FFFF, w, text);
                     if ((w & 0x9000) == 0x1000) break;  // write + restart ends the list
                 }

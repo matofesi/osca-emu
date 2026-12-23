@@ -399,5 +399,9 @@ int main(int argc, char** argv) {
         return 1;
     }
     std::printf("screen written to %s\n", out_path.c_str());
+    for (const auto& w : m.linecop_warnings()) {
+        std::fprintf(stderr, "warning: %s (first in frame %llu, %llu times)\n", w.text().c_str(),
+                     static_cast<unsigned long long>(w.frame), static_cast<unsigned long long>(w.count));
+    }
     return 0;
 }

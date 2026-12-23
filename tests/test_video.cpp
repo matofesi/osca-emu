@@ -221,6 +221,13 @@ TEST(linecop_line_time_limit) {
         CHECK_EQ(at_line(m, 120), rgb(0x005));
         CHECK_EQ(at_line(m, 200), rgb(writes == 320 ? 0x00A : 0x005));
         CHECK_EQ(at_line(m, 50), rgb(0x000));  // it does start again in the next frame
+        CHECK_EQ(m.linecop_warnings().size(), size_t(writes == 320 ? 0 : 1));
+        if (writes == 340) {
+            const auto& w = m.linecop_warnings()[0];
+            CHECK(w.kind == Machine::LinecopWarning::Kind::OutOfTime);
+            CHECK_EQ(w.line, 100);
+            CHECK(w.count >= 2);  // every frame, but one entry
+        }
     }
 }
 
@@ -232,6 +239,11 @@ TEST(linecop_second_wait_for_same_line_misses) {
                      wait_line(second), select(0), 0x00A, kEnd});
         CHECK_EQ(at_line(m, 99), rgb(0x005));
         CHECK_EQ(at_line(m, 200), rgb(second == 100 ? 0x005 : 0x00A));
+        CHECK_EQ(m.linecop_warnings().size(), size_t(second == 100 ? 1 : 0));
+        if (second == 100) {
+            CHECK(m.linecop_warnings()[0].kind == Machine::LinecopWarning::Kind::WaitCurrentLine);
+            CHECK_EQ(m.linecop_warnings()[0].addr, 0x7000Cu);  // the seventh instruction
+        }
     }
 }
 
@@ -330,4 +342,14 @@ TEST(linecop_tile_buffer_and_definition_swap_timing) {
         CHECK_EQ(at_line(m, 99), rgb(5));
         CHECK_EQ(at_line(m, 100), rgb(bits == 0x10 ? 6 : 7));
     }
+}
+
+TEST(linecop_warns_about_line_0) {
+    Machine m;
+    setup(m);
+    run_list(m, {wait_line(0), select(0), 0x005, kEnd});
+    CHECK_EQ(m.linecop_warnings().size(), size_t(1));
+    CHECK(m.linecop_warnings()[0].kind == Machine::LinecopWarning::Kind::WaitLine0);
+    m.reset();
+    CHECK(m.linecop_warnings().empty());
 }

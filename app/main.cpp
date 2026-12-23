@@ -4,6 +4,7 @@
 #include <SDL.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cctype>
 #include <ctime>
@@ -120,6 +121,9 @@ struct AppState {
     bool kb_joystick = false;
     uint8_t kb_joy_bits = 0;
     std::string status;  // last message shown in the menu bar
+    size_t warnings_seen = 0;    // LineCop warnings already announced there
+    int colour_boost = 0;        // View > Colours: 0 = as they are, 1 / 2 = stronger (display only)
+    std::vector<uint32_t> boosted;  // the frame with stronger colours
     std::vector<uint8_t> rom;
     std::vector<uint8_t> osf;
 
@@ -641,6 +645,13 @@ void draw_menu(AppState& s) {
             }
             ImGui::EndMenu();
         }
+        if (ImGui::BeginMenu("Colours")) {
+            ImGui::RadioButton("As they are", &s.colour_boost, 0);
+            ImGui::RadioButton("Stronger", &s.colour_boost, 1);
+            ImGui::RadioButton("Much stronger (like a TV's \"dynamic\" mode)", &s.colour_boost, 2);
+            ImGui::TextDisabled("Only on this display, not in screenshots");
+            ImGui::EndMenu();
+        }
         if (s.debug && ImGui::MenuItem("Reset layout")) {
             s.reset_layout = true;
         }
@@ -723,6 +734,47 @@ std::string save_screenshot(AppState& s) {
     const std::string name = paths::pictures_dir() + "/" + stamp;
     return osca::write_png(name, px.data(), w, h, w) ? std::string("Saved ") + name
                                                      : std::string("Could not write ") + name;
+}
+
+// The frame for the display, with View > Colours applied: the distance of each colour from its
+// grey is increased. (OSCA has 4096 colours, so a table does it.)
+const uint32_t* display_frame(AppState& s) {
+    const osca::Video& v = s.machine.video();
+    if (s.colour_boost == 0) {
+        return v.frame();
+    }
+    static std::array<uint32_t, 4096> table;
+    static int table_for = 0;
+    if (table_for != s.colour_boost) {
+        table_for = s.colour_boost;
+        const float k = s.colour_boost == 1 ? 1.25f : 1.6f;
+        for (int c = 0; c < 4096; ++c) {
+            const float r = ((c >> 8) & 15) * 17.0f, g = ((c >> 4) & 15) * 17.0f, b = (c & 15) * 17.0f;
+            const float grey = 0.299f * r + 0.587f * g + 0.114f * b;
+            auto out = [&](float x) { return static_cast<uint32_t>(std::clamp(grey + (x - grey) * k, 0.0f, 255.0f) + 0.5f); };
+            table[static_cast<size_t>(c)] = 0xFF000000u | out(r) << 16 | out(g) << 8 | out(b);
+        }
+    }
+    const size_t n = static_cast<size_t>(osca::Video::kFbWidth) * osca::Video::kFbHeight;
+    s.boosted.resize(n);
+    const uint32_t* src = v.frame();
+    for (size_t i = 0; i < n; ++i) {
+        const uint32_t p = src[i];
+        s.boosted[i] = table[(p >> 12 & 0xF00) | (p >> 8 & 0xF0) | (p >> 4 & 0xF)];
+    }
+    return s.boosted.data();
+}
+
+// Announces new LineCop warnings in the menu bar; the LineCop tab of the debugger lists them.
+void check_linecop_warnings(AppState& s) {
+    const auto& w = s.machine.linecop_warnings();
+    if (w.size() > s.warnings_seen) {
+        s.status = "Warning: " + w.back().text();
+        for (size_t i = s.warnings_seen; i < w.size(); ++i) {
+            std::fprintf(stderr, "warning: %s\n", w[i].text().c_str());
+        }
+    }
+    s.warnings_seen = w.size();
 }
 
 void pump_sound(AppState& s) {
@@ -1007,6 +1059,7 @@ void load_config(AppState& s) {
         else if (key == "serial_pty") s.serial_pty_on = val != "0";
         else if (key == "rom" && !val.empty()) s.opt.rom_path = val;
         else if (key == "os" && !val.empty()) s.opt.os_path = val;
+        else if (key == "colour_boost") s.colour_boost = std::clamp(std::atoi(val.c_str()), 0, 2);
         else if (key == "debugger") s.opt.debugger = val != "0";
         else if (key == "scale") s.scale = std::clamp(std::atoi(val.c_str()), 0, 16);
         else if (key == "debug_scale") s.debug_scale = std::clamp(std::atoi(val.c_str()), 0, 16);
@@ -1026,6 +1079,7 @@ void save_config(AppState& s) {
     if (!s.cfg_os.empty()) std::fprintf(f, "os = %s\n", s.cfg_os.c_str());
     std::fprintf(f, "sd = %s\n", s.machine.sd().inserted() ? paths::absolute(s.sd_path_buf).c_str() : "");
     std::fprintf(f, "view = %s\n", kViews[std::clamp(s.view, 0, 2)]);
+    std::fprintf(f, "colour_boost = %d\n", s.colour_boost);
     std::fprintf(f, "sound = %d\n", s.sound_on ? 1 : 0);
     std::fprintf(f, "volume = %d\n", s.volume);
     std::fprintf(f, "keyboard_joystick = %d\n", s.kb_joystick ? 1 : 0);
@@ -1368,10 +1422,12 @@ int main(int argc, char** argv) {
             SDL_ClearQueuedAudio(s.audio_dev);  // paused: stop the sound now
         }
 
+        check_linecop_warnings(s);
+
         // Upload the latest completed frame. When paused, show the frame being built.
         if (s.machine.video().frame_count() != shown_frame || !s.running) {
             shown_frame = s.machine.video().frame_count();
-            SDL_UpdateTexture(screen, nullptr, s.machine.video().frame(),
+            SDL_UpdateTexture(screen, nullptr, display_frame(s),
                               osca::Video::kFbWidth * static_cast<int>(sizeof(uint32_t)));
         }
 

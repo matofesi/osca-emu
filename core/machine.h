@@ -187,6 +187,19 @@ public:
     bool     linecop_waiting() const { return linecop_waiting_; }
     int      linecop_wait_line() const { return linecop_wait_line_; }
     uint16_t linecop_register() const { return linecop_reg_; }
+    // Things a LineCop list does that go wrong on real hardware, where they are easily missed
+    // here. One entry per kind and address, in the order found; cleared by reset().
+    struct LinecopWarning {
+        enum class Kind { OutOfTime, WaitCurrentLine, WaitLine0 };
+        Kind kind;
+        uint32_t addr;   // of the instruction
+        int line;        // line the LineCop was on, the first time
+        uint64_t frame;  // the first time
+        uint64_t count;
+        std::string text() const;
+    };
+    const std::vector<LinecopWarning>& linecop_warnings() const { return linecop_warnings_; }
+    void clear_linecop_warnings() { linecop_warnings_.clear(); }
     uint8_t mouse_data() const { return mouse_data_; }
 
     Memory mem;
@@ -276,6 +289,8 @@ private:
     int      linecop_wait_line_ = 0;
     bool     linecop_waiting_ = false;
     void run_linecop(int line);
+    std::vector<LinecopWarning> linecop_warnings_;  // not machine state: not in the save states
+    void linecop_warn(LinecopWarning::Kind kind, uint32_t addr, int line);
     void linecop_write(uint16_t reg, uint8_t value);
     // While the LineCop runs ahead of the line build: writes that must wait for the build.
     bool linecop_deferring_ = false;

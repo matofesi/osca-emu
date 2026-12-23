@@ -633,6 +633,9 @@ Start / stop:
   right: on the hardware (not in the emulator), a change while that line is being fetched shifted
   a chunky picture by 16 pixels.
 - Under FLOS, the program can sit in `$5000-$7FFF` (system RAM = Z80 address, low page 0).
+- The emulator warns about LineCop lists that go wrong on real hardware: too much work on a line, a wait
+  for the line it is already on, a wait for line 0. The menu bar shows a new warning, the debugger's
+  LineCop tab lists them all, and `osca_headless` prints them at the end (`warning: LineCop $...`).
 
 Example: [`docs/examples/linecop.asm`](examples/linecop.asm).
 

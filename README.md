@@ -100,7 +100,8 @@ pseudo-terminal for PC tools.
 
 The emulator starts with just the screen: the window is the picture at an integer scale
 (View > Scale: x1, x2, ... as far as the display allows; the first start picks the largest)
-and can't be resized. In debugger mode the Screen panel has room for the whole raster at its own scale (x1 at first). Debug > Debugger switches
+and can't be resized. View > Colours makes the colours stronger on the display, as many TVs do
+(not in screenshots). In debugger mode the Screen panel has room for the whole raster at its own scale (x1 at first). Debug > Debugger switches
 to the debugger (panels, window layout kept in `imgui.ini`) and back; the next start uses the
 mode of the last run, unless `--debug` / `--no-debug` say otherwise.
 
