@@ -28,6 +28,7 @@ Machine::Machine() : video_(mem), blitter_(mem), linedraw_(mem), audio_(mem) {
 
 void Machine::reset() {
     ports_ = SysPorts{};
+    breakpoint_hit_ = false;
     video_.reset();
     blitter_.reset();
     timer_count_ = 0;

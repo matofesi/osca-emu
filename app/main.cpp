@@ -1389,6 +1389,7 @@ int main(int argc, char** argv) {
             type_pending = false;
         }
         if (s.running) {
+            s.machine.clear_breakpoint_hit();  // of the last stop: Run goes on from it
             s.typer.update(s.machine.keyboard(), s.machine.clock_count());
             if (s.speed == 0) {
                 // Unlimited: emulate in one-line steps for most of a 60 Hz host frame.

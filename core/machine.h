@@ -104,6 +104,7 @@ public:
     // True if the last run() stopped because a breakpoint, watchpoint or stop condition was hit;
     // stop_reason() says which.
     bool breakpoint_hit() const { return breakpoint_hit_; }
+    void clear_breakpoint_hit() { breakpoint_hit_ = false; }  // seen; run() goes on from there
     const std::string& stop_reason() const { return stop_reason_; }
 
     // Watchpoints: a CPU access in [lo, hi] stops run() at the end of that instruction.

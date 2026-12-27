@@ -64,6 +64,8 @@ TEST(stop_run_to_and_step_out) {
     CHECK(m.breakpoint_hit());
     CHECK_EQ(m.instruction_pc(), 0x5006);
     CHECK(m.stop_reason() == std::string("step out"));
+    m.reset();
+    CHECK(!m.breakpoint_hit());  // or a restart would stop at once
 }
 
 TEST(stop_on_irq_and_raster_line) {
