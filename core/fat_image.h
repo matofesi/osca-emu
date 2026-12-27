@@ -39,6 +39,9 @@ public:
     FatImage(const FatImage&) = delete;
     FatImage& operator=(const FatImage&) = delete;
 
+    // Creates an empty image: one FAT16 partition (MBR), 16-2047 MB. Overwrites the file.
+    static bool format(const std::string& path, uint32_t megabytes, const std::string& label, std::string* error);
+
     bool open(const std::string& path, bool read_only, std::string* error);
     void close();
     bool is_open() const { return file_ != nullptr; }

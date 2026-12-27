@@ -332,6 +332,84 @@ bool FatImage::open(const std::string& path, bool read_only, std::string* error)
     return true;
 }
 
+bool FatImage::format(const std::string& path, uint32_t megabytes, const std::string& label, std::string* error) {
+    if (megabytes < 16 || megabytes > 2047) {
+        *error = "A FAT16 card has 16 to 2047 MB";
+        return false;
+    }
+    constexpr uint32_t kPart = 2048, kReserved = 1, kFats = 2, kRootEntries = 512, kRootSectors = kRootEntries * 32 / 512;
+    const uint32_t fs = megabytes * 2048 - kPart;
+    // The smallest clusters (from 1 KB) that FAT16's 65524 can cover.
+    uint32_t spc = 2, fat_sectors = 0;
+    for (;; spc *= 2) {
+        fat_sectors = 1;
+        uint32_t clusters;
+        for (;;) {
+            clusters = (fs - kReserved - kFats * fat_sectors - kRootSectors) / spc;
+            const uint32_t need = ((clusters + 2) * 2 + 511) / 512;
+            if (need <= fat_sectors) break;
+            fat_sectors = need;
+        }
+        if (clusters <= 65524) break;
+    }
+    char name[12];
+    std::snprintf(name, sizeof(name), "%-11.11s", label.c_str());
+    uint8_t mbr[512] = {}, bs[512] = {}, fat[512] = {}, root[512] = {};
+    mbr[446] = 0x80;
+    std::memset(&mbr[447], 0xFE, 3);  // CHS fields: "use the LBA ones"
+    mbr[450] = 0x06;
+    std::memset(&mbr[451], 0xFE, 3);
+    wr32(&mbr[454], kPart);
+    wr32(&mbr[458], fs);
+    bs[0] = 0xEB; bs[1] = 0x3C; bs[2] = 0x90;
+    std::memcpy(&bs[3], "MSWIN4.1", 8);
+    wr16(&bs[11], 512);
+    bs[13] = static_cast<uint8_t>(spc);
+    wr16(&bs[14], kReserved);
+    bs[16] = kFats;
+    wr16(&bs[17], kRootEntries);
+    if (fs < 65536) wr16(&bs[19], static_cast<uint16_t>(fs));
+    else wr32(&bs[32], fs);
+    bs[21] = 0xF8;
+    wr16(&bs[22], static_cast<uint16_t>(fat_sectors));
+    wr16(&bs[24], 63);
+    wr16(&bs[26], 255);
+    wr32(&bs[28], kPart);
+    bs[36] = 0x80;
+    bs[38] = 0x29;
+    wr32(&bs[39], 0x4F534341);
+    std::memcpy(&bs[43], name, 11);
+    std::memcpy(&bs[54], "FAT16   ", 8);
+    mbr[510] = bs[510] = 0x55;
+    mbr[511] = bs[511] = 0xAA;
+    wr16(&fat[0], 0xFFF8);
+    wr16(&fat[2], 0xFFFF);
+    std::memcpy(root, name, 11);
+    root[11] = 0x08;  // volume label
+    std::FILE* f = std::fopen(path.c_str(), "wb");
+    if (!f) {
+        *error = "Can't create " + path;
+        return false;
+    }
+    const uint8_t zero = 0;
+    auto put = [f](uint64_t sector, const uint8_t* data) {
+        return OSCA_FAT_FSEEK(f, static_cast<int64_t>(sector * 512), SEEK_SET) == 0 &&
+               std::fwrite(data, 1, 512, f) == 512;
+    };
+    // The rest of the file is never written: it reads as zeros and takes no space where the
+    // host's file system has sparse files.
+    bool ok = put(0, mbr) && put(kPart, bs);
+    for (uint32_t c = 0; c < kFats; ++c) ok = ok && put(kPart + kReserved + c * fat_sectors, fat);
+    ok = ok && put(kPart + kReserved + kFats * fat_sectors, root) &&
+         OSCA_FAT_FSEEK(f, static_cast<int64_t>(megabytes) * 1024 * 1024 - 1, SEEK_SET) == 0 &&
+         std::fwrite(&zero, 1, 1, f) == 1;
+    if (std::fclose(f) != 0 || !ok) {
+        *error = "Can't write " + path;
+        return false;
+    }
+    return true;
+}
+
 void FatImage::close() {
     if (file_) {
         std::fclose(file_);

@@ -21,6 +21,14 @@ you close it after changes, the card is re-inserted: type MOUNT in FLOS.
 Debugger: Debug > Debugger switches to the debugger (CPU, memory, OSCA hardware panels) and
 back. The next start uses the mode of the last run.
 
+Running your own program:
+  osca.exe demo.flx 40            boots FLOS and runs the program, here with the argument 40
+  osca.exe demo.fls               ... with the data files listed in the text file demo.fls:
+                                  the program first, then one file, gfx\*.bin or folder\ per line,
+                                  or FILE = NAME ON THE CARD; ; starts a comment
+It runs from a temporary SD card with FLOS's commands; symbols (demo.sym) next to it are loaded.
+F9 makes the card again and restarts the program. Ctrl+Q quits the emulator.
+
 Command line (from a Command Prompt in this folder), for example:
   osca.exe --sd C:\path\to\sd.img
   osca.exe --debug                start in debugger mode

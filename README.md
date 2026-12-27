@@ -89,6 +89,7 @@ pseudo-terminal for PC tools.
 ./build/osca                     # fast-boots FLOS (data/FLOSv614.OSF from a source build)
 ./build/osca --vga               # VGA jumper fitted (60 Hz)
 ./build/osca --debug             # start in debugger mode (--no-debug: just the screen)
+./build/osca demo.flx            # run a program (see "Running your own program")
 ./build/osca --os FILE.OSF --rom FILE.bin --paused
 ./build/osca_headless --frames 150 --out screen.ppm   # no window: boot, run, dump screen
 ./build/osca_headless --sd sd.img --type 'dir\n' --frames 600 --out dir.ppm
@@ -130,6 +131,45 @@ port A (Machine menu; cursor keys, Right Ctrl / Right Alt fire).
 Debugger: the CPU panel has disassembly, breakpoints (PC, memory read/write, port IN/OUT,
 interrupt, raster line), an instruction trace and symbols; View > Video memory shows VRAM or
 sprite RAM as pictures. Symbol files are pasmo `--equ` style and are re-read when they change.
+
+## Running your own program
+
+```sh
+osca demo.flx            # boots FLOS and runs the program
+osca demo.flx 40         # ... with arguments
+osca demo.fls            # ... with the data files listed in demo.fls
+```
+
+The program runs from a temporary SD card that holds only it and FLOS's commands (`/COMMANDS`), so
+it loads its files with the normal FLOS calls, exactly as on the real machine. A program with its
+data appended to it needs nothing else; one that loads separate files gets them from a list file:
+
+```
+; the first entry is the program, with its arguments if it needs any
+build/demo.flx 40
+
+font.bin
+gfx/*.bin                              ; * and ? in the last part of a path
+music/                                 ; a folder with everything in it
+../shared/sine.bin = data/sine.bin     ; another name or folder on the card
+```
+
+- Paths are relative to the list file. The program goes to the card's root, the other files keep
+  their folder. Files from outside the list's folder need a name after `=`.
+- Names on the card must fit 8.3. If a file is missing or its name doesn't fit, the emulator says
+  which line it is and doesn't start.
+- Symbols next to the program (`demo.sym` or `demo.symbol`) are loaded, e.g. for `--break main_loop`.
+- **F9** makes the card again from the current files and restarts the program (from any panel; the
+  program itself never sees F9). Breakpoints stay, and those on the program's labels move with them.
+  If a file is missing, for example because the assembler failed, the running program goes on.
+- **Ctrl+Q** quits, from any panel (also without a program file).
+- What the program writes to the card is lost: the card is deleted at the end. The SD card menu is
+  off meanwhile, and your own SD card image and symbol file settings stay as they were.
+- Emulator options can stand before or after the file name (`osca --debug demo.flx 40 --break main`);
+  put `--` before arguments that begin with `--` themselves. `osca_headless` takes the same files.
+
+The Flatpak only sees your home folder. For projects elsewhere, once:
+`flatpak override --user --filesystem=/path/to/projects io.github.osca_emu`
 
 ## SD card
 

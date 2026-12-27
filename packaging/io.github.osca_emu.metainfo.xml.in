@@ -18,6 +18,9 @@
   <launchable type="desktop-id">io.github.osca_emu.desktop</launchable>
   <releases>
     <release version="@PROJECT_VERSION@" date="@OSCA_RELEASE_DATE@">
+      <description><p>Run a program directly: osca demo.flx boots FLOS and runs it from a temporary SD card; osca demo.fls adds the data files listed in demo.fls. Symbols next to the program are loaded, F9 makes the card again and restarts it. Ctrl+Q quits from any panel. Fixes Run and the step functions doing nothing after a stop at a breakpoint.</p></description>
+    </release>
+    <release version="0.3.2" date="2026-12-23">
       <description><p>LineCop timing as measured on real hardware (OSCA on Tang): limited work per line, waits for the current line, palette swaps and the vreg_vidctrl bits. Warnings for LineCop lists that go wrong on real hardware. View &gt; Colours: optional stronger colours on the display. The bitmap offset reset also restarts tilemaps.</p></description>
     </release>
     <release version="0.3.1" date="2026-12-04">

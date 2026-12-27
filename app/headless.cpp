@@ -2,7 +2,8 @@
 //
 // Usage: osca_headless [--rom FILE] [--os FILE] [--frames N] [--vga] [--out FILE.ppm]
 //                      [--sd IMAGE] [--sd-ro] [--sdhc] [--type TEXT [--type-after FRAMES]]
-//                      [--shots N,N,... --shot-prefix PATH]
+//                      [--shots N,N,... --shot-prefix PATH] [PROGRAM.flx | LIST.fls [ARGUMENTS]]
+// PROGRAM.flx / LIST.fls runs a program from a temporary SD card (core/fast_run.h).
 // --shots also saves the screen after each listed frame count, to PATH<N>.ppm.
 // --joy PORT,BITS@FRAME sets a joystick port (0 = A, 1 = B; bits 0 up 1 down 2 left 3 right
 // 4 fire 1 5 fire 2) from that frame on (repeatable).
@@ -26,6 +27,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/fast_run.h"
 #include "core/machine.h"
 #include "app/paths.h"
 #include "app/serial_pty.h"
@@ -139,9 +141,23 @@ int main(int argc, char** argv) {
     struct JoyJob { int port, bits, frame; };
     std::vector<JoyJob> joy_jobs;  // --joy PORT,BITS@FRAME (repeatable): joystick state from that frame  // --mouse DX,DY,BUTTONS@FRAME (repeatable; dy up-positive)  // --wav FILE: the sound output of the whole run (48 kHz stereo)  // --dump-z80 FILE: the Z80's 64 KB view after the run  // --disasm ADDR[,COUNT] (hex address) at the end
     std::string shot_prefix = "shot_";
+    std::string run_file, run_args;
+    bool rest = false;  // after "--": all for the program
 
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
+        if (!run_file.empty() && (rest || a.compare(0, 2, "--") != 0)) {
+            run_args += (run_args.empty() ? "" : " ") + a;
+            continue;
+        }
+        if (!run_file.empty() && a == "--") {
+            rest = true;
+            continue;
+        }
+        if (a.compare(0, 2, "--") != 0 && osca::fast_run_file(a)) {
+            run_file = a;
+            continue;
+        }
         auto next = [&]() -> std::string {
             if (i + 1 >= argc) {
                 std::fprintf(stderr, "missing value for %s\n", a.c_str());
@@ -224,7 +240,8 @@ int main(int argc, char** argv) {
         else {
             std::fprintf(stderr, "usage: %s [--rom FILE] [--os FILE] [--frames N] [--vga] [--out FILE.ppm]\n"
                          "       [--sd IMAGE] [--sd-ro] [--sdhc] [--type TEXT [--type-after FRAMES]]\n"
-                         "       [--shots N,N,... --shot-prefix PATH] [--view tv|display|raw] [--dump-video]\n", argv[0]);
+                         "       [--shots N,N,... --shot-prefix PATH] [--view tv|display|raw] [--dump-video]\n"
+                         "       [PROGRAM.flx | LIST.fls [ARGUMENTS]]\n", argv[0]);
             return 2;
         }
     }
@@ -246,6 +263,26 @@ int main(int argc, char** argv) {
     if (!read_file(rom_path, rom) || !m.load_rom(rom, &err)) {
         std::fprintf(stderr, "ROM %s: %s\n", rom_path.c_str(), err.empty() ? "cannot read" : err.c_str());
         return 1;
+    }
+    osca::TempCard card;
+    if (!run_file.empty()) {
+        osca::FastRunPlan plan;
+        if (!sd.path.empty()) {
+            std::fprintf(stderr, "--sd can't be used with a program file: it runs from its own card\n");
+            return 2;
+        }
+        const std::string commands = paths::find_data("commands");
+        if (!osca::plan_fast_run(run_file, run_args, &plan, &err) || !card.create(plan, commands, &err)) {
+            std::fprintf(stderr, "%s\n", err.c_str());
+            return 1;
+        }
+        if (!m.sd().insert(card.path(), sd.read_only, sd.sdhc, &err)) {
+            std::fprintf(stderr, "%s\n", err.c_str());
+            return 1;
+        }
+        card.opened();
+        std::printf("Running %s (%zu files on the card)\n", plan.command().c_str(), plan.items.size());
+        type_jobs.insert(type_jobs.begin(), {plan.command() + "\n", 25});  // FLOS takes keys from ~frame 20
     }
     if (!sd.path.empty()) {
         std::string msg;
@@ -333,6 +370,7 @@ int main(int argc, char** argv) {
         std::printf("SD: %llu sectors read, %llu written\n", static_cast<unsigned long long>(m.sd().sectors_read()),
                     static_cast<unsigned long long>(m.sd().sectors_written()));
     }
+    m.sd().eject();  // so the temporary card can be deleted (Windows)
     const auto& c = m.cpu();
     std::printf("after %d frames: PC=%04X SP=%04X AF=%04X BC=%04X DE=%04X HL=%04X IFF1=%d IM=%d\n", frames,
                 m.instruction_pc(), c.sp, c.af, c.bc, c.de, c.hl, c.iff1, c.im);

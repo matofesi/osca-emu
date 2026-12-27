@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
-project(osca_emu VERSION 0.3.2 LANGUAGES C CXX)
+project(osca_emu VERSION 0.4.0 LANGUAGES C CXX)
 # Release date of this version (AppStream metainfo, shown by flatpak / software centres).
-set(OSCA_RELEASE_DATE "2026-12-23")
+set(OSCA_RELEASE_DATE "2026-12-27")
 configure_file(packaging/io.github.osca_emu.metainfo.xml.in ${CMAKE_CURRENT_BINARY_DIR}/io.github.osca_emu.metainfo.xml @ONLY)
 
 set(CMAKE_CXX_STANDARD 17)
@@ -44,6 +44,7 @@ add_library(osca_core STATIC
   core/sd_card.cpp
   core/sd_host.cpp
   core/fat_image.cpp
+  core/fast_run.cpp
   core/serial.cpp
   debug/disasm.cpp
   debug/symbols.cpp
@@ -132,6 +133,7 @@ if(OSCA_BUILD_TESTS)
     tests/test_ps2.cpp
     tests/test_sd.cpp
     tests/test_fat.cpp
+    tests/test_fast_run.cpp
     tests/test_video.cpp
     tests/test_linedraw.cpp
   tests/test_audio.cpp
@@ -168,3 +170,4 @@ endif()
 install(PROGRAMS tools/v6-send tools/mksdimg.sh DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES data/rom_617.bin data/FLOSv614.OSF data/FLOS_variables.symbol data/OSCA_hardware_equates.asm
         DESTINATION ${CMAKE_INSTALL_DATADIR}/osca-emu)
+install(DIRECTORY data/commands DESTINATION ${CMAKE_INSTALL_DATADIR}/osca-emu)

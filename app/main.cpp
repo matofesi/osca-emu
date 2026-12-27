@@ -21,6 +21,7 @@
 
 #include "app/keymap.h"
 #include "app/ui_debugger.h"
+#include "core/fast_run.h"
 #include "core/machine.h"
 #include "app/file_dialog.h"
 #include "app/paths.h"
@@ -55,6 +56,8 @@ struct Options {
     bool sound = true;
     std::vector<std::string> symbol_files;  // --symbols (repeatable)
     std::vector<std::string> breaks;        // --break ADDR|LABEL (repeatable)
+    bool sd_given = false;                  // --sd (sd_path may also come from osca.ini)
+    std::string run_file, run_args;         // program or list file to run from a temporary card
     std::string send_run;                   // --send-run FILE: after boot, RX ! and send FILE
     bool debugger = false;                  // --debug: start with the debugger panels (else just the screen)
 };
@@ -140,6 +143,16 @@ struct AppState {
     bool browser_was_running = false;
     std::string add_file_path;       // last file added to the card (the dialog starts there)
     char sd_path_buf[1024] = {};
+
+    // Fast run (osca demo.flx / demo.fls, core/fast_run.h): the program runs from a temporary
+    // card. The SD card menu is off, and the card and symbol settings in osca.ini stay as they were.
+    bool fast = false;
+    osca::FastRunPlan plan;
+    osca::TempCard card;
+    uint64_t fast_type_frame = 0;            // type the command at this frame (0 = done)
+    osca::debug::Symbols fast_symbols;       // of the program that runs now (breakpoints follow them)
+    std::string cfg_sd;                      // sd / symbols from osca.ini
+    std::vector<std::string> cfg_symbols;
     std::chrono::steady_clock::time_point next_sd_poll{};
 };
 
@@ -154,7 +167,14 @@ bool read_file(const std::string& path, std::vector<uint8_t>& out) {
 
 void usage(const char* argv0) {
     std::fprintf(stderr,
-                 "usage: %s [options]\n"
+                 "usage: %s [options] [PROGRAM.flx | LIST.fls [ARGUMENTS]]\n"
+                 "  PROGRAM.flx  run a FLOS program from a temporary SD card with only that program and\n"
+                 "               FLOS's commands; its symbols (.sym / .symbol next to it) are loaded.\n"
+                 "               F9 makes the card again and restarts the program\n"
+                 "  LIST.fls     ... with the files listed in it, one per line: the program first (with\n"
+                 "               its arguments), then files, wildcards (gfx/*.bin), folders (music/) or\n"
+                 "               FILE = NAME ON THE CARD; paths from the list's folder, ; for comments\n"
+                 "  ARGUMENTS    for the program (after -- also those that begin with --)\n"
                  "  --rom FILE   FPGA boot ROM image (default: rom_617.bin in the data folders)\n"
                  "  --os FILE    FLOS .OSF file to fast-boot (default: FLOSv614.OSF in the data folders)\n"
                  "               Data folders: ~/.local/share/osca-emu, <prefix>/share/osca-emu,\n"
@@ -185,8 +205,21 @@ void usage(const char* argv0) {
 }
 
 bool parse_args(int argc, char** argv, Options& o) {
+    bool rest = false;  // after "--": all for the program
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
+        if (!o.run_file.empty() && (rest || a.compare(0, 2, "--") != 0)) {
+            o.run_args += (o.run_args.empty() ? "" : " ") + a;
+            continue;
+        }
+        if (!o.run_file.empty() && a == "--") {
+            rest = true;
+            continue;
+        }
+        if (a.compare(0, 2, "--") != 0 && osca::fast_run_file(a)) {
+            o.run_file = a;
+            continue;
+        }
         auto next = [&](std::string& dst) {
             if (i + 1 >= argc) {
                 return false;
@@ -204,7 +237,7 @@ bool parse_args(int argc, char** argv, Options& o) {
         if (a == "--no-debug" || a == "--no-debugger") { o.debugger = false; continue; }  // old name kept
         if (a == "--pcb" && next(val)) { o.pcb = std::atoi(val.c_str()); continue; }
         if (a == "--screenshot" && next(o.screenshot)) continue;
-        if (a == "--sd" && next(o.sd_path)) continue;
+        if (a == "--sd" && next(o.sd_path)) { o.sd_given = true; continue; }
         if (a == "--sd-ro") { o.sd_ro = true; continue; }
         if (a == "--sdhc") { o.sdhc = true; continue; }
         if (a == "--no-sd-auto") { o.sd_auto = false; continue; }
@@ -226,6 +259,10 @@ bool parse_args(int argc, char** argv, Options& o) {
         if (a == "--break" && next(val)) { o.breaks.push_back(val); continue; }
         if (a == "--send-run" && next(o.send_run)) continue;
         usage(argv[0]);
+        return false;
+    }
+    if (!o.run_file.empty() && (o.sd_given || !o.send_run.empty())) {
+        std::fprintf(stderr, "%s runs from its own card: --sd and --send-run can't be used with it\n", o.run_file.c_str());
         return false;
     }
     return true;
@@ -293,8 +330,76 @@ void serial_send_and_run(AppState& s, bool restart) {
     }
 }
 
+// Fast run: makes the card, boots FLOS with it and has the program started. If a file is missing,
+// nothing changes (at F9 the program that runs now goes on) and *err says what is wrong.
+bool fast_run(AppState& s, std::string* err) {
+    osca::FastRunPlan plan;
+    if (!osca::plan_fast_run(s.opt.run_file, s.opt.run_args, &plan, err)) {
+        return false;
+    }
+    const std::string commands = paths::find_data("commands");
+    if (!s.card.create(plan, commands, err)) {
+        return false;
+    }
+    osca::SdCard& sd = s.machine.sd();
+    sd.eject();
+    s.card.remove_old();
+    if (!sd.insert(s.card.path(), s.sd.read_only, s.sd.sdhc, err)) {
+        return false;
+    }
+    s.card.opened();
+    s.plan = plan;
+    // Breakpoints on the program's labels move with them.
+    osca::debug::Symbols now;
+    if (!plan.symbols.empty()) {
+        now.load(plan.symbols, nullptr);
+        s.dbg.add_symbol_file(plan.symbols);  // does nothing if it is loaded already
+        s.dbg.reload_symbols_if_changed();
+    }
+    const std::vector<uint16_t> breaks = s.machine.breakpoint_list();
+    std::vector<uint16_t> moved;
+    for (const uint16_t a : breaks) {
+        const std::string* name = s.fast_symbols.name_of(a);
+        const int to = name ? now.find(*name) : -1;
+        moved.push_back(to >= 0 ? static_cast<uint16_t>(to) : a);
+    }
+    for (const uint16_t a : breaks) s.machine.set_breakpoint(a, false);
+    for (const uint16_t a : moved) s.machine.set_breakpoint(a, true);
+    if (now.size()) s.fast_symbols = now;
+
+    s.sender.cancel();
+    s.send_stage = 0;
+    s.typer = osca::KeyTyper();
+    boot(s);
+    release_all_keys(s);
+    s.fast_type_frame = s.machine.video().frame_count() + 25;  // FLOS takes keys from ~frame 20
+    s.status = "Running " + plan.command() + " (" + std::to_string(plan.items.size()) +
+               (plan.items.size() == 1 ? " file" : " files") + " on the card)" +
+               (commands.empty() ? " - FLOS's commands not found" : "");
+    return true;
+}
+
+// Machine > Restart, F9: in a fast run the card is made again and the program starts again.
+void restart(AppState& s) {
+    if (!s.fast) {
+        boot(s);
+        return;
+    }
+    std::string err;
+    if (fast_run(s, &err)) {
+        s.running = true;
+    } else {
+        s.status = "Not restarted: " + err;
+        std::fprintf(stderr, "%s\n", s.status.c_str());
+    }
+}
+
 // After every slice of emulation: moves serial data between the OSCA and the host side.
 void serial_step(AppState& s) {
+    if (s.fast_type_frame && s.machine.video().frame_count() >= s.fast_type_frame) {
+        s.typer.type(s.plan.command() + "\n");
+        s.fast_type_frame = 0;
+    }
     if (s.send_stage == 1 && s.machine.video().frame_count() >= s.send_type_frame) {
         s.typer.type("rx !\n");
         s.send_stage = 2;
@@ -448,7 +553,7 @@ void file_chosen(AppState& s, int id, const std::string& path) {
 }
 
 void draw_sd_menu(AppState& s) {
-    if (!ImGui::BeginMenu("SD card")) {
+    if (!ImGui::BeginMenu("SD card", !s.fast)) {  // a fast run has its own card
         return;
     }
     osca::SdCard& card = s.machine.sd();
@@ -529,8 +634,8 @@ void draw_menu(AppState& s) {
         if (ImGui::MenuItem("Run", "F5", s.running)) {
             s.running = !s.running;
         }
-        if (ImGui::MenuItem("Restart", "F9")) {
-            boot(s);
+        if (ImGui::MenuItem(s.fast ? "Make the card and run again" : "Restart", "F9")) {
+            restart(s);
         }
         if (ImGui::MenuItem("NMI", "F11")) {
             s.machine.press_nmi();
@@ -586,7 +691,7 @@ void draw_menu(AppState& s) {
         ImGui::TextDisabled("  cursor keys, R-Ctrl fire 1, R-Alt fire 2");
         ImGui::TextDisabled("Game controllers: %d (1st = port A, 2nd = port B)", static_cast<int>(s.pads.size()));
         ImGui::Separator();
-        if (ImGui::MenuItem("Quit")) {
+        if (ImGui::MenuItem("Quit", "Ctrl+Q")) {
             s.quit = true;
         }
         ImGui::EndMenu();
@@ -661,7 +766,7 @@ void draw_menu(AppState& s) {
         if (ImGui::MenuItem("Debugger", nullptr, s.debug)) {
             s.want_debug = !s.debug;
         }
-        if (ImGui::MenuItem("SD card files...", nullptr, false, s.machine.sd().inserted() && !s.browser.is_open())) {
+        if (ImGui::MenuItem("SD card files...", nullptr, false, !s.fast && s.machine.sd().inserted() && !s.browser.is_open())) {
             open_browser(s);
         }
         ImGui::BeginDisabled(!s.debug);
@@ -1077,7 +1182,8 @@ void save_config(AppState& s) {
     std::fprintf(f, "# rom = FILE / os = FILE use another boot ROM / FLOS than the data folders' ones\n");
     if (!s.cfg_rom.empty()) std::fprintf(f, "rom = %s\n", s.cfg_rom.c_str());
     if (!s.cfg_os.empty()) std::fprintf(f, "os = %s\n", s.cfg_os.c_str());
-    std::fprintf(f, "sd = %s\n", s.machine.sd().inserted() ? paths::absolute(s.sd_path_buf).c_str() : "");
+    if (s.fast) std::fprintf(f, "sd = %s\n", s.cfg_sd.c_str());
+    else std::fprintf(f, "sd = %s\n", s.machine.sd().inserted() ? paths::absolute(s.sd_path_buf).c_str() : "");
     std::fprintf(f, "view = %s\n", kViews[std::clamp(s.view, 0, 2)]);
     std::fprintf(f, "colour_boost = %d\n", s.colour_boost);
     std::fprintf(f, "sound = %d\n", s.sound_on ? 1 : 0);
@@ -1092,6 +1198,11 @@ void save_config(AppState& s) {
     if (s.debug_scale > 0) std::fprintf(f, "debug_scale = %d\n", s.debug_scale);
     std::fprintf(f, "serial_pty = %d\n", s.serial_pty_on ? 1 : 0);
     std::fprintf(f, "serial_file = %s\n", s.serial_file);
+    if (s.fast) {
+        for (const auto& sym : s.cfg_symbols) std::fprintf(f, "symbols = %s\n", sym.c_str());
+        std::fclose(f);
+        return;
+    }
     for (const auto& sym : s.dbg.symbol_files) {
         if (std::find(s.auto_symbols.begin(), s.auto_symbols.end(), sym) == s.auto_symbols.end()) {
             std::fprintf(f, "symbols = %s\n", paths::absolute(sym).c_str());
@@ -1108,8 +1219,15 @@ int main(int argc, char** argv) {
     load_config(s);
     s.cfg_rom = s.opt.rom_path;  // remembered as set in osca.ini, not as given on the command line
     s.cfg_os = s.opt.os_path;
+    s.cfg_sd = s.opt.sd_path;
+    s.cfg_symbols = s.opt.symbol_files;
+    s.opt.symbol_files.clear();  // those given with --symbols follow
     if (!parse_args(argc, argv, s.opt)) {
         return 2;
+    }
+    s.fast = !s.opt.run_file.empty();
+    if (!s.fast) {  // a fast run has its program's symbols, not those of the last session
+        s.opt.symbol_files.insert(s.opt.symbol_files.begin(), s.cfg_symbols.begin(), s.cfg_symbols.end());
     }
     s.debug = s.want_debug = s.opt.debugger;
     // Boot ROM and FLOS: required. Without them there is nothing to run.
@@ -1139,11 +1257,13 @@ int main(int argc, char** argv) {
     s.sd.sdhc = s.opt.sdhc;
     s.sd.auto_reinsert = s.opt.sd_auto;
     std::snprintf(s.sd_path_buf, sizeof(s.sd_path_buf), "%s", s.opt.sd_path.c_str());
-    if (!s.opt.sd_path.empty()) {
+    if (!s.fast && !s.opt.sd_path.empty()) {
         sd_insert(s);
         std::fprintf(stderr, "%s\n", s.status.c_str());
     }
-    boot(s);
+    if (!s.fast) {
+        boot(s);
+    }
     s.running = !s.opt.paused;
 #if !defined(_WIN32)
     if (s.serial_pty_on) {
@@ -1168,6 +1288,15 @@ int main(int argc, char** argv) {
             s.dbg.add_symbol_file(f);
             std::fprintf(stderr, "%s\n", s.dbg.sym_status.c_str());
         }
+        if (s.fast) {
+            std::string err;
+            if (!fast_run(s, &err)) {
+                std::fprintf(stderr, "%s\n", err.c_str());
+                SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "OSCA emulator", err.c_str(), nullptr);
+                return 1;
+            }
+            std::fprintf(stderr, "%s\n", s.status.c_str());
+        }
         s.dbg.reload_symbols_if_changed();
         for (const auto& b : s.opt.breaks) {
             uint32_t a;
@@ -1187,7 +1316,8 @@ int main(int argc, char** argv) {
 
     const float ui_scale = ImGui_ImplSDL2_GetContentScaleForDisplay(0);
     const auto flags = static_cast<SDL_WindowFlags>(SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI);
-    SDL_Window* window = SDL_CreateWindow("OSCA Emulator " OSCA_VERSION, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+    const std::string title = (s.fast ? s.plan.program + " - " : "") + "OSCA Emulator " OSCA_VERSION;
+    SDL_Window* window = SDL_CreateWindow(title.c_str(), SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
                                           s.debug && s.debug_w > 0 ? s.debug_w : static_cast<int>(UiLayout::kMainWidth * ui_scale),
                                           s.debug && s.debug_h > 0 ? s.debug_h : static_cast<int>(UiLayout::kMainHeight * ui_scale),
                                           flags);
@@ -1249,6 +1379,19 @@ int main(int argc, char** argv) {
     while (!s.quit) {
         SDL_Event ev;
         while (SDL_PollEvent(&ev)) {
+            // Ctrl+Q quits from anywhere, before the panels or the OSCA see it (not AltGr+Q, which
+            // is Ctrl+Alt on Windows).
+            if (ev.type == SDL_KEYDOWN && ev.key.keysym.sym == SDLK_q && (ev.key.keysym.mod & KMOD_CTRL) &&
+                !(ev.key.keysym.mod & KMOD_ALT)) {
+                s.quit = true;
+                break;
+            }
+            // In a fast run F9 also works from anywhere: the usual loop is assemble, F9.
+            if (s.fast && (ev.type == SDL_KEYDOWN || ev.type == SDL_KEYUP) && ev.key.keysym.sym == SDLK_F9 &&
+                !(ev.key.keysym.mod & (KMOD_SHIFT | KMOD_CTRL | KMOD_ALT))) {
+                if (ev.type == SDL_KEYDOWN && !ev.key.repeat) s.dbg.request_boot = true;
+                continue;
+            }
             ImGui_ImplSDL2_ProcessEvent(&ev);
             if (ev.type == SDL_QUIT) {
                 s.quit = true;
@@ -1294,7 +1437,10 @@ int main(int argc, char** argv) {
                         else s.dbg.request_boot = true;
                         break;
                     case SDLK_F11: s.dbg.request_nmi = true; break;
-                    case SDLK_F10: s.machine.sd().inserted() ? sd_eject(s) : sd_insert(s); break;
+                    case SDLK_F10:
+                        if (s.fast) break;
+                        s.machine.sd().inserted() ? sd_eject(s) : sd_insert(s);
+                        break;
                     default: break;
                 }
             } else if (ev.type == SDL_CONTROLLERDEVICEADDED || ev.type == SDL_CONTROLLERDEVICEREMOVED) {
@@ -1333,7 +1479,7 @@ int main(int argc, char** argv) {
             }
         }
         // SD image watcher.
-        if (std::chrono::steady_clock::now() >= s.next_sd_poll) {
+        if (!s.fast && std::chrono::steady_clock::now() >= s.next_sd_poll) {
             s.next_sd_poll = std::chrono::steady_clock::now() + std::chrono::seconds(1);
             std::string msg;
             if (s.sd.poll(s.machine.sd(), &msg)) {
@@ -1374,7 +1520,7 @@ int main(int argc, char** argv) {
             s.machine.press_nmi();
         }
         if (s.dbg.request_boot) {
-            boot(s);
+            restart(s);
         }
         s.dbg.request_step = s.dbg.request_step_over = s.dbg.request_nmi = s.dbg.request_boot = false;
         s.dbg.request_step_out = s.dbg.request_frame = false;
@@ -1513,6 +1659,10 @@ int main(int argc, char** argv) {
     for (SDL_GameController* p : s.pads) SDL_GameControllerClose(p);
     SDL_DestroyWindow(window);
     s.dbg.stop_trace(s.machine);
+    if (s.fast) {
+        s.machine.sd().eject();  // Windows deletes only closed files
+        s.card.remove();
+    }
     if (s.opt.screenshot.empty()) {  // not for scripted screenshot runs
         save_config(s);
     }

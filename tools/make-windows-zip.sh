@@ -25,6 +25,7 @@ done
 cp "$mingw/bin/SDL2.dll" "$mingw/bin/SDL3.dll" "$stage/"
 cp data/rom_617.bin data/FLOSv614.OSF data/FLOS_variables.symbol data/OSCA_hardware_equates.asm \
    data/README.md "$stage/data/"
+cp -r data/commands "$stage/data/"
 crlf() { sed 's/$/\r/' "$1" > "$2"; }
 sed "s/@VERSION@/$version/" packaging/windows/README.txt | sed 's/$/\r/' > "$stage/README.txt"
 crlf LICENSE "$stage/LICENSE.txt"

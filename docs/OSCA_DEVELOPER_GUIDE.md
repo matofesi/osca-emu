@@ -112,8 +112,12 @@ has all three in one file, [`docs/examples/osca.inc`](examples/osca.inc); `data/
    only loads.
 
 In the emulator:
+- **`osca prog.flx [arguments]`** boots FLOS and runs the program from a temporary SD card (with
+  FLOS's `/COMMANDS`). **`osca prog.fls`** also puts the files listed in the text file `prog.fls`
+  on the card, for programs that load separate files (§16.2). F9 makes the card again and restarts the
+  program: the fastest edit-assemble-run loop. Ctrl+Q quits.
 - **Shift+F9** (or Serial menu > Send and run, or `osca --send-run prog.flx`): restarts FLOS, types
-  `RX !` and sends the file. This is the fastest edit-assemble-run loop.
+  `RX !` and sends the file.
 - `tools/v6-send prog.flx` sends through the emulator's pseudo-terminal (Linux) when FLOS waits in `RX !`.
 - Debug > SD card files... adds files to the inserted card image (then type `MOUNT` in FLOS).
 - `tools/mksdimg.sh -s 128 sd.img some_folder` makes a FAT16 card image from a folder.
@@ -923,7 +927,7 @@ case-insensitive 8.3. Volumes `VOL0:`, `VOL1:` ... are FAT16 partitions of the S
 its own current directory.
 
 Paths: `/` or `\` separator (leading = root), `..` parent, `VOLx:` volume, `%ABC` assigned path.
-Max 40 characters per command line; no spaces in names.
+Max 38 characters per command line (FLOS 6.14 loses the rest); no spaces in names.
 
 At start FLOS runs `BOOT_RUN.SCR` from the card's root if present. External commands are searched
 for in the current directory and the paths in envars `%EX0`-`%EX9` (`%EX0` = `VOL0:/COMMANDS`).
@@ -1282,6 +1286,8 @@ map layout, which sprite wins when sprites overlap.
 osca                               # screen only; Debug > Debugger for the debugger
 osca --sd sd.img                   # insert an SD card image (FAT16; --sd-ro, --sdhc)
 osca --debug --symbols prog.sym --break main
+osca prog.flx 40                   # run a program (temporary card) with arguments
+osca prog.fls                      # ... with the files listed in prog.fls
 osca --send-run prog.flx           # boot, RX !, send and run
 osca --vga                         # VGA jumper (60 Hz)
 osca --view tv|display|raw         # screen area shown
@@ -1289,7 +1295,22 @@ osca --os FILE.OSF --rom FILE.bin --paused --no-sound --pcb 1..3
 osca --screenshot shot.ppm --after 3
 ```
 
-Keys (debugger mode, focus outside the Screen panel; click the Screen panel to type into the OSCA):
+List file (`.fls`): one entry per line, paths relative to the list file, `;` starts a comment.
+
+```
+build/prog.flx 40                      ; first the program (goes to the card's root), with arguments
+font.bin                               ; a file: keeps its folder on the card
+gfx/*.bin                              ; wildcards in the last part of a path
+music/                                 ; a folder with everything in it
+../shared/sine.bin = data/sine.bin     ; another name or folder on the card
+```
+
+Names on the card must be 8.3; the typed command (name and arguments) has at most 38 characters.
+`prog.sym` / `prog.symbol` next to the program is loaded by itself. F9 makes the card again and restarts the
+program (then also from the Screen panel). The card is deleted at the end with everything
+written to it.
+
+Ctrl+Q quits from anywhere. Keys (debugger mode, focus outside the Screen panel; click the Screen panel to type into the OSCA):
 F5 run / pause, F7 step, F8 step over, Shift+F8 step out, F6 run to the end of the frame, F9 restart
 FLOS, Shift+F9 send and run a program, F10 insert / eject the SD card, F11 NMI, F2 / F3 quick save /
 load state, F4 unlimited speed, F12 screenshot (PNG), Ctrl+F12 capture / release the mouse.
@@ -1323,6 +1344,7 @@ built-in sender (Serial menu, Shift+F9) works everywhere.
 
 | Option | Meaning |
 |---|---|
+| `PROG.flx` / `LIST.fls` `[ARGS]` | run a program from a temporary SD card, as in `osca` (§16.2); typed at frame 25 |
 | `--frames N` | run N frames, then print the registers and write the screen |
 | `--out FILE` | final screenshot (`.ppm` or `.png`) |
 | `--shots N,N,... --shot-prefix P` | screenshots at those frames (`P<N>.ppm`) |
