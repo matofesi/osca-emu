@@ -530,12 +530,13 @@ bytes in separate tables:
 
 - 16x16 tiles (32-byte map lines, 16 rows): low bytes of playfield A buffer 0/1 at `$70000` /
   `$70200`, playfield B buffer 0/1 at `$70400` / `$70600`; high bytes at the same offsets + `$800`.
-  (The manual's table here is garbled; this is the emulator's reading. Unverified on hardware.)
+  (The manual's table here is garbled; these addresses are confirmed on hardware, OSCA on Tang.)
 - 8x8 tiles (64-byte map lines, 32 rows; with Y scroll keep the window at most 248 lines):
   A buf 0 low `$70000`, high `$70800`; A buf 1 low `$71000`, high `$71800`; B buf 0 low `$72000`,
   high `$72800`; B buf 1 low `$73000`, high `$73800`.
 
-Scrolling: 0-15 pixel offsets per playfield (`$200`, `$203`), then move the map by whole tiles.
+Scrolling: 0-15 pixel offsets per playfield (`$200`, `$203`), then move the map by whole tiles. A higher
+Y value moves the picture up (confirmed on hardware).
 
 ---
 
@@ -571,7 +572,8 @@ Scrolling: 0-15 pixel offsets per playfield (`$200`, `$203`), then move the map 
   (hit flash); height bits change (see the manual's combinations: 16/32/48/64 and 128-176).
 - Sprites are built one line ahead like the bitmap: a LineCop colour change for a sprite's top row
   at Y = N waits for line N + 1.
-- Overlap between sprites: the higher-numbered sprite is drawn on top in the emulator (unverified).
+- Overlap between sprites: the higher-numbered sprite is on top, wherever the sprites are (confirmed on
+  hardware, OSCA on Tang).
 
 ---
 
@@ -1277,8 +1279,7 @@ Accuracy is "functional": timing is close but not cycle-exact; DMA / wait states
 video is rendered per line (mid-line register changes appear at line granularity); audio reads
 samples when needed (no 2-per-line prefetch, no minimum period). Not emulated: the PIC (EEPROM, FPGA
 reconfiguration: `VERS` can't show the PIC version, `BOOT` / `EEPROM` don't work), the authentic
-boot path. RAM starts zeroed. Unverified on hardware: tile Y scroll direction, the extended 16x16
-map layout, which sprite wins when sprites overlap.
+boot path. RAM starts zeroed.
 
 ### 16.2 Running
 

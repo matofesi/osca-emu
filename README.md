@@ -18,7 +18,7 @@ draw, audio, interrupts, peripherals), FLOS (commands, program conventions, ever
 pitfalls, and how to build, run and test programs in this emulator. Working examples with an
 include file of all equates are in [`docs/examples/`](docs/examples/).
 
-More programs to learn from: [osca_tests](https://github.com/matofesi/osca_tests), 32 small graphics
+More programs to learn from: [osca_tests](https://github.com/matofesi/osca_tests), 27 small graphics
 tutorials and tests for OSCA + FLOS (bitmaps, tiles, sprites, LineCop, blitter, 3D), with sources and
 ready-to-run FLX files. They were checked on real hardware (OSCA on Tang) and in this emulator.
 
